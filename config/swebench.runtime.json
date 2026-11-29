@@ -1,0 +1,69 @@
+{
+  "recorded_at": "2026-11-29T00:35:09.968822+08:00",
+  "official_image": "docker.io/swebench/sweb.eval.x86_64.sympy_1776_sympy-20590:latest@sha256:3a282752833ce34730ee0621e22033501c993f45742775ca57f04c9ff27178a0",
+  "official_image_details": {
+    "Id": "sha256:3a282752833ce34730ee0621e22033501c993f45742775ca57f04c9ff27178a0",
+    "Architecture": "amd64",
+    "Os": "linux",
+    "Created": "2026-08-15T08:13:10.534626863Z",
+    "Size": 3992656249,
+    "RootFS": {
+      "Type": "layers",
+      "Layers": [
+        "sha256:beb59027b96ddbf30ac9c80b527668fe7011f4f553fe83f5e59199e9a84fb5ca",
+        "sha256:8b070dae4fd6562cc7272d3392d3e5d0eb54aebbabe7992ea47407c02a7e4ab5",
+        "sha256:e41dda3ddff433b42bc5c7db367e9a89b90e42702b2204ac3748eff0661fed5d",
+        "sha256:77dfb20914dd629938c812a6dbd69d5523e3eca3798e570ceee0b09b0e9f8eeb",
+        "sha256:73f1203e53826763f5480b23ca857212005fd21f7fbfb1df5f40641c278d0802",
+        "sha256:9f91f535caf3186b2a7f093b2f8bc4e3a6605e119e563b7e49fb81415185125d",
+        "sha256:288428de913fa66f7fe9f3742bffad063ff3a3d3e45a45ce516e5db345afbba8",
+        "sha256:32828b44ca9304d306c133fd436dd87c8ab76c1126c455d9ecfbd918ece4bf8a",
+        "sha256:6513fd8779d7cae8d1f7740554ec7e4487005fe9bc24c7a82c5ec0f6fb3c366a",
+        "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
+      ]
+    }
+  },
+  "agent_image_tag": "coding-agent-eval/openhands-sympy-20590:smoke-v1",
+  "agent_image_details": {
+    "Id": "sha256:21ccbf4d469c629e0a2656348d8dab7b86f803000e957984e4eef1fcb6764ace",
+    "Architecture": "amd64",
+    "Os": "linux",
+    "Created": "2026-11-28T16:28:36.017199428Z",
+    "Size": 1274531296,
+    "RootFS": {
+      "Type": "layers",
+      "Layers": [
+        "sha256:beb59027b96ddbf30ac9c80b527668fe7011f4f553fe83f5e59199e9a84fb5ca",
+        "sha256:8b070dae4fd6562cc7272d3392d3e5d0eb54aebbabe7992ea47407c02a7e4ab5",
+        "sha256:e41dda3ddff433b42bc5c7db367e9a89b90e42702b2204ac3748eff0661fed5d",
+        "sha256:77dfb20914dd629938c812a6dbd69d5523e3eca3798e570ceee0b09b0e9f8eeb",
+        "sha256:73f1203e53826763f5480b23ca857212005fd21f7fbfb1df5f40641c278d0802",
+        "sha256:9f91f535caf3186b2a7f093b2f8bc4e3a6605e119e563b7e49fb81415185125d",
+        "sha256:288428de913fa66f7fe9f3742bffad063ff3a3d3e45a45ce516e5db345afbba8",
+        "sha256:32828b44ca9304d306c133fd436dd87c8ab76c1126c455d9ecfbd918ece4bf8a",
+        "sha256:6513fd8779d7cae8d1f7740554ec7e4487005fe9bc24c7a82c5ec0f6fb3c366a",
+        "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+        "sha256:1f16cbdcc03eea6e430869c1cad8202b03177808d03fcc30419ed91afb3edc96",
+        "sha256:2dc4a674456fd34cfa9f4151ab7c4089e972f76ae4d445d37c38f2fa93f8f1b8"
+      ]
+    }
+  },
+  "agent_binary_provenance": {
+    "source_manifest": "sha256:a0b0038a7ecd4d3f0fb8b5e4dcacaf1c0a01e53db5a7393290db19c1466756cb",
+    "layer_digest": "sha256:5caadd6b0eed408e66b55a282d22ef4f7287f8dc69017d3b5beeb1134d10d3b6",
+    "binary_sha256": "97abaae95836b496831aa216d39dd10ded0146c47071674fa2536e95417b7ecd",
+    "bytes": 186455312
+  },
+  "build_command": "docker build --platform linux/amd64 --build-context agent=.cache/agent-binary-context --metadata-file .cache/swebench-build-metadata.json -t coding-agent-eval/openhands-sympy-20590:smoke-v1 docker/swebench-agent",
+  "dockerfile_sha256": "e6b95c4ffdfa74c019f953911d2bad12ecded52c77c4dd6231005b282bf9e9e8",
+  "official_image_git_head": "5efaed257c694e4452b4c8361aae1cd9cdefd6d1",
+  "official_image_contents_equal_base_commit": true,
+  "os_packages": [
+    "libevent-core-2.1-7:amd64\t2.1.12-stable-1ubuntu0.2",
+    "tini\t0.19.0-1",
+    "tmux\t3.2a-4ubuntu0.3"
+  ],
+  "server_process_working_dir": "/",
+  "agent_tool_working_dir": "/testbed",
+  "runtime_directory": "/workspace"
+}

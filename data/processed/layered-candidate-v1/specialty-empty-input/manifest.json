@@ -1,0 +1,46 @@
+{
+  "derived_version": "swe-bench-lite-empty-input-candidate-v1",
+  "status": "candidate_unreviewed",
+  "created_at": "2026-11-29T15:20:26.534903+08:00",
+  "timezone": "Asia/Shanghai",
+  "source": {
+    "dataset_id": "princeton-nlp/SWE-bench_Lite",
+    "split": "test",
+    "revision": "6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2",
+    "num_rows": 300,
+    "manifest_path": "data/raw/swe_bench_lite.manifest.json",
+    "manifest_sha256": "41e30412474db30dba9df0a1b56db84ada753a4eb5e64dcc3dbc67fbe177f884"
+  },
+  "parent": {
+    "derived_version": "swe-bench-lite-labeled-candidate-v1",
+    "path": "data/processed/layered-candidate-v1/all",
+    "manifest_sha256": "7506b982627f2dbe59af8a3545d61f7611979789eb9125efcb0c50e88f020606"
+  },
+  "num_rows": 78,
+  "rule_version": "swe-bench-lite-label-rules-v1",
+  "selection": {
+    "method": "all records with whole-word none/null/empty/nan signal (case insensitive), source order",
+    "seed": null,
+    "description": "筛取问题描述含完整单词 none/null/empty/nan 的全部记录，保持上游顺序；文本信号专项，不抽样，无随机种子。"
+  },
+  "provenance": {
+    "source_files_sha256": {
+      "harness/dataset_labels.py": "f6432635255796c1fa6ca6b9d0e01b3c479ee7f3f1408ef1d4341ee9752f1716",
+      "harness/prepare_layered.py": "321391ed280daeee70d50613b71b5003f02bc08b4ea06b1f9c5021b35ea28c73",
+      "harness/swebench_artifacts.py": "d3c3e60fcae7fe333bc26a68a92c0986352d6194b3c453dc8b042401a95ba284"
+    },
+    "rule_version": "swe-bench-lite-label-rules-v1",
+    "external_model_used": false
+  },
+  "agent_fields": [
+    "instance_id",
+    "repo",
+    "base_commit",
+    "problem_statement"
+  ],
+  "files_sha256": {
+    "agent-inputs.jsonl": "898222c89502ce717e3aa5451fc9ead9bd8cff862ed541f3d51bc27eee0ae69f",
+    "evaluation.jsonl": "c5318e2bbf921263e2ab913cd3ffdb80496b248596ae1355e59d2d3e2cfb6ec4",
+    "instance_ids.txt": "b15daca20d7f0abc079bb0341b8be63edb75676ee2ad296cdd9f5bf05b3bb3c3"
+  }
+}

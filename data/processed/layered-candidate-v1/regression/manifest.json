@@ -1,0 +1,78 @@
+{
+  "derived_version": "swe-bench-lite-regression-candidate-v1",
+  "status": "candidate_unreviewed",
+  "created_at": "2026-11-29T15:20:26.534903+08:00",
+  "timezone": "Asia/Shanghai",
+  "source": {
+    "dataset_id": "princeton-nlp/SWE-bench_Lite",
+    "split": "test",
+    "revision": "6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2",
+    "num_rows": 300,
+    "manifest_path": "data/raw/swe_bench_lite.manifest.json",
+    "manifest_sha256": "41e30412474db30dba9df0a1b56db84ada753a4eb5e64dcc3dbc67fbe177f884"
+  },
+  "parent": {
+    "derived_version": "swe-bench-lite-labeled-candidate-v1",
+    "path": "data/processed/layered-candidate-v1/all",
+    "manifest_sha256": "7506b982627f2dbe59af8a3545d61f7611979789eb9125efcb0c50e88f020606"
+  },
+  "num_rows": 75,
+  "rule_version": "swe-bench-lite-label-rules-v1",
+  "selection": {
+    "method": "deterministic greedy coverage; then balance repo and repo x estimated difficulty; SHA256(seed:instance_id) breaks ties",
+    "seed": 20261129,
+    "coverage_weights": {
+      "repo": 16,
+      "task_type": 8,
+      "difficulty": 4,
+      "priority": 2,
+      "dependency": 1,
+      "input_clarity": 1,
+      "boundary": 1
+    },
+    "representative_random_sample": false,
+    "required_instance_ids": [
+      "scikit-learn__scikit-learn-13439",
+      "sympy__sympy-13773",
+      "django__django-12113",
+      "mwaskom__seaborn-2848",
+      "astropy__astropy-14995",
+      "pytest-dev__pytest-11143",
+      "matplotlib__matplotlib-25079",
+      "pydata__xarray-4248",
+      "pylint-dev__pylint-7114",
+      "psf__requests-1963",
+      "sphinx-doc__sphinx-8435",
+      "scikit-learn__scikit-learn-10508",
+      "django__django-14016",
+      "sympy__sympy-13471",
+      "pytest-dev__pytest-7220"
+    ],
+    "description": "先纳入15条冒烟ID，再从全部300条中确定性覆盖优先补足75条；平衡仓库及仓库×难度，SHA-256打破平局，种子20261129。",
+    "prerequisite": {
+      "derived_version": "swe-bench-lite-smoke-candidate-v1",
+      "path": "data/processed/layered-candidate-v1/smoke",
+      "manifest_sha256": "539a037712f966b0833b97a7185e4266844fcc36a6df209a674ed87bd0c02572"
+    }
+  },
+  "provenance": {
+    "source_files_sha256": {
+      "harness/dataset_labels.py": "f6432635255796c1fa6ca6b9d0e01b3c479ee7f3f1408ef1d4341ee9752f1716",
+      "harness/prepare_layered.py": "321391ed280daeee70d50613b71b5003f02bc08b4ea06b1f9c5021b35ea28c73",
+      "harness/swebench_artifacts.py": "d3c3e60fcae7fe333bc26a68a92c0986352d6194b3c453dc8b042401a95ba284"
+    },
+    "rule_version": "swe-bench-lite-label-rules-v1",
+    "external_model_used": false
+  },
+  "agent_fields": [
+    "instance_id",
+    "repo",
+    "base_commit",
+    "problem_statement"
+  ],
+  "files_sha256": {
+    "agent-inputs.jsonl": "295a71e1a72b1d10e3d105476cf05dd7f947c29e6e63faae92058a5a08641900",
+    "evaluation.jsonl": "39cb3d9bd02b4109eb509051351659e727652c68e459a6affffdb660094f692f",
+    "instance_ids.txt": "a189423e4f49136c182d36c89195f9f76d6704c07dffa51c127435892854fc52"
+  }
+}

@@ -1,0 +1,15 @@
+scikit-learn__scikit-learn-13439
+sympy__sympy-13773
+django__django-12113
+mwaskom__seaborn-2848
+astropy__astropy-14995
+pytest-dev__pytest-11143
+matplotlib__matplotlib-25079
+pydata__xarray-4248
+pylint-dev__pylint-7114
+psf__requests-1963
+sphinx-doc__sphinx-8435
+scikit-learn__scikit-learn-10508
+django__django-14016
+sympy__sympy-13471
+pytest-dev__pytest-7220

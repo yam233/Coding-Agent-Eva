@@ -1,0 +1,62 @@
+{
+  "dataset_id": "princeton-nlp/SWE-bench_Lite",
+  "source_url": "https://huggingface.co/datasets/princeton-nlp/SWE-bench_Lite",
+  "requested_revision": "main",
+  "revision": "6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2",
+  "downloaded_at": "2026-11-28T22:35:56.283753+08:00",
+  "upstream_last_modified": "2025-03-03T05:29:31+00:00",
+  "python_version": "3.10.5",
+  "packages": {
+    "datasets": "5.2.0",
+    "huggingface-hub": "2.5.0",
+    "pyarrow": "25.0.1"
+  },
+  "download_method": "datasets.load_dataset(dataset_id, revision=revision)",
+  "storage_format": "datasets.save_to_disk",
+  "local_path": "data/raw/swe_bench_lite",
+  "splits": {
+    "dev": {
+      "num_rows": 23,
+      "columns": [
+        "repo",
+        "instance_id",
+        "base_commit",
+        "patch",
+        "test_patch",
+        "problem_statement",
+        "hints_text",
+        "created_at",
+        "version",
+        "FAIL_TO_PASS",
+        "PASS_TO_PASS",
+        "environment_setup_commit"
+      ]
+    },
+    "test": {
+      "num_rows": 300,
+      "columns": [
+        "repo",
+        "instance_id",
+        "base_commit",
+        "patch",
+        "test_patch",
+        "problem_statement",
+        "hints_text",
+        "created_at",
+        "version",
+        "FAIL_TO_PASS",
+        "PASS_TO_PASS",
+        "environment_setup_commit"
+      ]
+    }
+  },
+  "files_sha256": {
+    "dataset_dict.json": "9a0ea9ae43d90496188ab92ed7f216c72593537e7628b876d2639315f62edbe6",
+    "dev/data-00000-of-00001.arrow": "5d3324fb60356445f0ab1136db702ec6921c40b88ae155297edd7e0f18031663",
+    "dev/dataset_info.json": "8ac0968fe8686453667c81776b1e29bcd3704dfd88f68ce5da9fd158fa691a5d",
+    "dev/state.json": "72b52ae0357bb1c05092fe47e4202860d323e827b58dbefc9fb5e1a80a0efcba",
+    "test/data-00000-of-00001.arrow": "b77fa3036c06219715a35e8088fee13b0b87bc957052546c3270caf38a325627",
+    "test/dataset_info.json": "8ac0968fe8686453667c81776b1e29bcd3704dfd88f68ce5da9fd158fa691a5d",
+    "test/state.json": "998b63d6a7839e5857cc30781ab1c89f9ade97bb3c4be3ccee9b378de9360947"
+  }
+}

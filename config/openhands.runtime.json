@@ -1,0 +1,73 @@
+{
+  "recorded_at": "2026-11-28T23:25:25.670150+08:00",
+  "python": {
+    "version": "3.12.16",
+    "architecture": "arm64",
+    "environment": ".venv-openhands"
+  },
+  "packages": {
+    "openhands-sdk": "1.64.1",
+    "openhands-tools": "1.64.1",
+    "openhands-workspace": "1.64.1",
+    "litellm": "1.108.20"
+  },
+  "docker_server_version": "29.9.2",
+  "image": {
+    "reference": "ghcr.io/openhands/agent-server:1.64.1-python@sha256:1f8b6ea3e45da7433d6de7bc7f1e9b885a4888837b02a63a13d9fddec89b1772",
+    "id": "sha256:1f8b6ea3e45da7433d6de7bc7f1e9b885a4888837b02a63a13d9fddec89b1772",
+    "platform": "linux/arm64",
+    "size_bytes": 5591408011,
+    "build_commit": "5f1430ebbec30747efe0d0e5e041fb7be36d782e",
+    "build_commit_evidence": "SLSA provenance externalParameters.request.args.build-arg:OPENHANDS_BUILD_GIT_SHA (linux/arm64 and linux/amd64)"
+  },
+  "provider": "opencode-go",
+  "base_url": "https://opencode.ai/inference/go/openai/v1",
+  "default_model": "openai/deepseek-v4.1-flash",
+  "alternate_model": {
+    "model": "openai/deepseek-v4-pro",
+    "configured": true,
+    "agent_smoke_tested": false
+  },
+  "dependency_lock": {
+    "file": "requirements-openhands.lock.txt",
+    "sha256": "1b6fff0779ca8c7bd3a09f35af8780a071adc60e76021d80763e03bd4a0bae88"
+  },
+  "configuration": {
+    "file": "config/openhands.json",
+    "sha256": "84f20c99a1398e992f7d5a100d8ee37a20a0fd584d5a65bbe033e35190f88dcf"
+  },
+  "verification": {
+    "docker": {
+      "status": "passed",
+      "report": "outputs/openhands/20261128T232239-docker-4c1f9155.json",
+      "sha256": "429cfd3c9342278637f0cc418d579e55c44a3fc7bc69d96a28740cafd1228406",
+      "finished_at": "2026-11-28T23:22:51.970678+08:00"
+    },
+    "agent": {
+      "status": "passed",
+      "report": "outputs/openhands/20261128T232421-agent-8fa282db.json",
+      "sha256": "f9b00f258ceef840a1fa0d372a2c1ec5f9fed5d8b502377098d7fc8208bad012",
+      "finished_at": "2026-11-28T23:24:51.263466+08:00",
+      "model": "openai/deepseek-v4.1-flash",
+      "execution_status": "finished",
+      "agent_file_io": "passed",
+      "event_counts": {
+        "ConversationStateUpdateEvent": 10,
+        "SystemPromptEvent": 1,
+        "MessageEvent": 1,
+        "ActionEvent": 4,
+        "ObservationEvent": 4
+      }
+    },
+    "unit_tests_passed": 12,
+    "dependency_check": "193 packages compatible",
+    "raw_dataset": "all original file hashes unchanged; test split=300"
+  },
+  "source": {
+    "repository": "https://github.com/OpenHands/software-agent-sdk",
+    "release_tag": "v1.64.1",
+    "commit": "5f1430ebbec30747efe0d0e5e041fb7be36d782e",
+    "verified_on": "2026-11-28",
+    "verification_method": "git ls-remote of official refs/tags/v1.64.1"
+  }
+}

@@ -1,0 +1,142 @@
+# 评测版本
+
+本文件记录全局版本基线、衍生数据集来源及实验索引；单次运行参数、镜像ID和成绩保存在实验文档与运行产物中。
+
+## 核心基线版本
+
+### 数据集
+
+| 项目 | 固定值 |
+| --- | --- |
+| 数据集全称与子集 | `princeton-nlp/SWE-bench_Lite` |
+| 拆分（split） | `test` |
+| Hugging Face commit hash | `6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2` |
+| 数据集总条数（test 拆分） | 300 |
+
+加载时应使用上述完整 commit hash 固定版本，并校验 `test` 拆分恰好包含 300 条记录。
+
+所有衍生集的Agent输入仅暴露 `instance_id`、`repo`、`base_commit`、`problem_statement` 四个字段；参考补丁、测试补丁、hints与判分测试列表仅供宿主机评测。
+
+### OpenHands
+
+| 项目 | 固定值 |
+| --- | --- |
+| 实现仓库 | `https://github.com/OpenHands/software-agent-sdk` |
+| Release / tag | `v1.64.1` |
+| Git commit（完整 SHA） | `5f1430ebbec30747efe0d0e5e041fb7be36d782e` |
+| SDK / tools / workspace 包版本 | `1.64.1` |
+| Agent Server 镜像 tag | `ghcr.io/openhands/agent-server:1.64.1-python` |
+| 镜像 digest | `sha256:1f8b6ea3e45da7433d6de7bc7f1e9b885a4888837b02a63a13d9fddec89b1772` |
+
+本项目评测 OpenHands Software Agent SDK；上述 commit 属于该实现仓库。
+2026-11-28 已通过官方 Git 远端核对 `refs/tags/v1.64.1` 对应的完整 commit；固定镜像的 ARM64 / AMD64 构建元数据 `OPENHANDS_BUILD_GIT_SHA` 也与之相符。
+Python 包由 `requirements-openhands.lock.txt` 固定版本及分发包哈希，Docker 镜像由 `config/openhands.json` 固定 digest。
+复现时使用这些固定值，不改用 `main`、`latest` 或未锁定的依赖；源码检出时使用上述完整 commit。
+
+[Release](https://github.com/OpenHands/software-agent-sdk/releases/tag/v1.64.1) · [源码 commit](https://github.com/OpenHands/software-agent-sdk/commit/5f1430ebbec30747efe0d0e5e041fb7be36d782e)
+
+### 官方判分工具
+
+| 项目 | 固定值 |
+| --- | --- |
+| 官方判分包 | `swebench==4.1.0` |
+| 判分仓库 / tag | `https://github.com/SWE-bench/SWE-bench` / `v4.1.0` |
+| 判分源码 commit | `726c5461e2ef52d83cf1ea2107870a8bb3328d57` |
+| 判分依赖 | `requirements-swebench.lock.txt`（独立 Python 3.12 环境，全部依赖固定版本） |
+
+使用官方 `python -m swebench.harness.run_evaluation`，不修改其判分实现；判分使用独立的干净官方实例容器，不复用Agent工作容器。
+
+### 默认模型配置
+
+| 项目 | 当前记录 |
+| --- | --- |
+| 配置来源 | [config/openhands.json](config/openhands.json) |
+| 默认别名 / 模型ID | `flash` / `openai/deepseek-v4.1-flash` |
+| 可选模型 | `pro` / `openai/deepseek-v4-pro`；使用时需在实验记录中注明 |
+| 接口提供方 | OpenCode Go |
+| API入口 | `https://opencode.ai/inference/go/openai/v1` |
+| 温度 | 项目未显式指定；锁定的SDK默认 `None`，使用服务商默认值，未固定为0 |
+
+这里只记录实际配置，不把“建议固定温度0”写成已执行事实。若后续调整采样参数，应同步修改运行代码、记录基线变更，并用于新实验；模型ID不等于服务商底层权重快照。
+
+## 衍生数据集清单
+
+所有日期使用Asia/Shanghai。按项目 `AGENTS.md` 要求，每一层保留完整母库名称、split和HF commit，确保单条版本记录可独立追溯。
+候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则说明](docs/layered-candidates.md)详述指标与阈值。原始字段不变，初标与依据追加到 `evaluation_labels`。
+各目录的 `manifest.json` 保存完整筛选参数、来源与脚本哈希、产物哈希及精确生成时间；所有候选尚待人工复核。
+
+### swe-bench-lite-smoke-v1（历史联调用）
+
+| 项目 | 固定值 |
+| --- | --- |
+| 状态 | 仅用于早期链路联调，不参与正式评测；保留历史版本名和路径 |
+| 母库 | `princeton-nlp/SWE-bench_Lite` / `test` |
+| 母库 HF commit | `6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2` |
+| 生成日期 | 2026-11-28（Asia/Shanghai；精确时间见 manifest） |
+| 路径 | `data/processed/smoke-v1/` |
+| 条数与顺序 | 2；`sympy__sympy-20590`、`django__django-11099` |
+| 筛选规则 | 按上述 instance_id 有序白名单确定性抽取，不随机采样、不修改母库任务内容 |
+
+筛选依据：SymPy 用例是 SWE-bench 官方安装验证示例；Django 用例的 issue 明确描述了范围很小的校验器修改，并有公开 OpenHands 解出记录。
+这些是适合作为首次联调任务的依据，不代表官方难度评级，也不代表 Lite 全集的难度分布。
+母库来源、筛选依据链接、文件 SHA-256 和生成时间记录于 `data/processed/smoke-v1/manifest.json`。
+
+### swe-bench-lite-labeled-candidate-v1
+
+- 状态：自动初标候选，待人工复核；不是正式金标或已完成运行验证的集合。
+- 母库：`princeton-nlp/SWE-bench_Lite`；split：`test`；完整 HF commit：`6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2`。
+- 直接基于原始母库，无上游衍生集。
+- 生成日期：2026-11-29（Asia/Shanghai）。
+- 路径：`data/processed/layered-candidate-v1/all`；生成条数：300。
+- 规则：保留母库 test 全部300条及顺序，仅追加初标、指标、证据和待复核项；不抽样，无随机种子。
+
+### swe-bench-lite-smoke-candidate-v1
+
+- 状态：自动初标候选，待人工复核；不是正式金标或已完成运行验证的集合。
+- 母库：`princeton-nlp/SWE-bench_Lite`；split：`test`；完整 HF commit：`6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2`。
+- 直接上游：`swe-bench-lite-labeled-candidate-v1`（`data/processed/layered-candidate-v1/all`）。
+- 生成日期：2026-11-29（Asia/Shanghai）。
+- 路径：`data/processed/layered-candidate-v1/smoke`；生成条数：15。
+- 规则：P0且估计简单/中等候选中确定性覆盖优先选15条；平衡仓库及仓库×难度，SHA-256打破平局，种子20261129。
+
+### swe-bench-lite-regression-candidate-v1
+
+- 状态：自动初标候选，待人工复核；不是正式金标或已完成运行验证的集合。
+- 母库：`princeton-nlp/SWE-bench_Lite`；split：`test`；完整 HF commit：`6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2`。
+- 直接上游：`swe-bench-lite-labeled-candidate-v1`（`data/processed/layered-candidate-v1/all`）；抽样前置版本：`swe-bench-lite-smoke-candidate-v1`（`data/processed/layered-candidate-v1/smoke`），其manifest哈希和15条必选ID记录于selection。
+- 生成日期：2026-11-29（Asia/Shanghai）。
+- 路径：`data/processed/layered-candidate-v1/regression`；生成条数：75。
+- 规则：先纳入15条冒烟ID，再从全部300条中确定性覆盖优先补足75条；平衡仓库及仓库×难度，SHA-256打破平局，种子20261129。
+
+### swe-bench-lite-traceback-candidate-v1
+
+- 状态：自动初标候选，待人工复核；不是正式金标或已完成运行验证的集合。
+- 母库：`princeton-nlp/SWE-bench_Lite`；split：`test`；完整 HF commit：`6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2`。
+- 直接上游：`swe-bench-lite-labeled-candidate-v1`（`data/processed/layered-candidate-v1/all`）。
+- 生成日期：2026-11-29（Asia/Shanghai）。
+- 路径：`data/processed/layered-candidate-v1/specialty-traceback`；生成条数：64。
+- 规则：筛取问题描述含 Traceback (most recent call last) 的全部记录，保持上游顺序；文本信号专项，不抽样，无随机种子。
+
+### swe-bench-lite-empty-input-candidate-v1
+
+- 状态：自动初标候选，待人工复核；不是正式金标或已完成运行验证的集合。
+- 母库：`princeton-nlp/SWE-bench_Lite`；split：`test`；完整 HF commit：`6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2`。
+- 直接上游：`swe-bench-lite-labeled-candidate-v1`（`data/processed/layered-candidate-v1/all`）。
+- 生成日期：2026-11-29（Asia/Shanghai）。
+- 路径：`data/processed/layered-candidate-v1/specialty-empty-input`；生成条数：78。
+- 规则：筛取问题描述含完整单词 none/null/empty/nan 的全部记录，保持上游顺序；文本信号专项，不抽样，无随机种子。
+## 实验记录索引
+
+| 日期（Asia/Shanghai） | 记录 | 用途 |
+| --- | --- | --- |
+| 2026-11-28 | [OpenHands运行说明](docs/openhands.md) | 环境搭建、模型接入及底座验证 |
+| 2026-11-29 | [SWE-bench单条任务流程](docs/swebench-single-task.md) | 三次基础设施联调、实际镜像和参数、轨迹及判分结果；不作为基准成功率 |
+| 2026-11-29 | [候选集覆盖报告](data/processed/layered-candidate-v1/coverage-report.md) | 自动初标和覆盖检查，尚未人工定版或批量运行 |
+
+## 版本变更日志
+
+| 日期（Asia/Shanghai） | 变更 |
+| --- | --- |
+| 2026-11-28 | 固定SWE-bench Lite母库、OpenHands SDK/镜像和2条历史联调集。 |
+| 2026-11-29 | 记录官方判分基线与单条联调实验；新增300条初标、15条冒烟、75条回归及两个信号专项候选版本。 |
+| 2026-11-29 | 文档分层：运行细节移入实验文档，补充实际模型配置与输入隔离原则；未改变代码、数据、模型参数或历史版本标识。 |

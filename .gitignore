@@ -1,0 +1,15 @@
+.venv/
+.venv-openhands/
+.venv-swebench/
+logs/
+.secrets/
+.env
+.env.*
+!.env.example
+!.env.template
+.superpowers/
+outputs/
+__pycache__/
+.cache/
+.DS_Store
+data/raw/swe_bench_lite/

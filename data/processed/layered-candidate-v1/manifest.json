@@ -1,0 +1,54 @@
+{
+  "bundle_version": "swe-bench-lite-layered-candidate-v1",
+  "created_at": "2026-11-29T15:20:26.534903+08:00",
+  "status": "candidate_unreviewed",
+  "source": {
+    "dataset_id": "princeton-nlp/SWE-bench_Lite",
+    "split": "test",
+    "revision": "6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2",
+    "num_rows": 300,
+    "manifest_path": "data/raw/swe_bench_lite.manifest.json",
+    "manifest_sha256": "41e30412474db30dba9df0a1b56db84ada753a4eb5e64dcc3dbc67fbe177f884"
+  },
+  "provenance": {
+    "source_files_sha256": {
+      "harness/dataset_labels.py": "f6432635255796c1fa6ca6b9d0e01b3c479ee7f3f1408ef1d4341ee9752f1716",
+      "harness/prepare_layered.py": "321391ed280daeee70d50613b71b5003f02bc08b4ea06b1f9c5021b35ea28c73",
+      "harness/swebench_artifacts.py": "d3c3e60fcae7fe333bc26a68a92c0986352d6194b3c453dc8b042401a95ba284"
+    },
+    "rule_version": "swe-bench-lite-label-rules-v1",
+    "external_model_used": false
+  },
+  "counts": {
+    "all": 300,
+    "smoke": 15,
+    "regression": 75,
+    "specialty-traceback": 64,
+    "specialty-empty-input": 78
+  },
+  "files_sha256": {
+    "all/agent-inputs.jsonl": "7b59d976f49b006ad67a96c89b1e35a640226fb3dd5b03b15609cec1b555bd2e",
+    "all/evaluation.jsonl": "e32fa920cfcf5588172d2d5eb102eedcee8ab66b862332d97ee9a48f1124c6dd",
+    "all/instance_ids.txt": "6b9850decb64f71aaed19d394195eb254b666a4abe7f113365195b3e4de2b450",
+    "all/manifest.json": "7506b982627f2dbe59af8a3545d61f7611979789eb9125efcb0c50e88f020606",
+    "coverage-report.md": "64e3f622010951ba0565f8aa3cdf76e8e196dad0549ebd527b6fc3f2df43f2c5",
+    "regression/agent-inputs.jsonl": "295a71e1a72b1d10e3d105476cf05dd7f947c29e6e63faae92058a5a08641900",
+    "regression/evaluation.jsonl": "39cb3d9bd02b4109eb509051351659e727652c68e459a6affffdb660094f692f",
+    "regression/instance_ids.txt": "a189423e4f49136c182d36c89195f9f76d6704c07dffa51c127435892854fc52",
+    "regression/manifest.json": "3a29f171c3ea5859e4d6739b231b643c05fd9bfaa7200bca29ba19b581a953e2",
+    "review-queue.jsonl": "f1375a4f1f51e41889ce2c7e218b4908d413ee748510a74adee11e543e958cc1",
+    "scenario-matrix.json": "b65eecf3b7b43fdec63262162cd25d72c949b591f52e193a437795f99c861c43",
+    "smoke/agent-inputs.jsonl": "710b4598ee4c10d038af3413bd551684ff397f113724939250d75b48e1ea2965",
+    "smoke/evaluation.jsonl": "163b4c397d378d2f7723bac9e0f427c7ad71aa689ab15bb9e3b43ddae90ac98b",
+    "smoke/instance_ids.txt": "eb7ba07be60d663a9f456070b589d4c99affb8a60ca22f5ad3787b22c27bb3e1",
+    "smoke/manifest.json": "539a037712f966b0833b97a7185e4266844fcc36a6df209a674ed87bd0c02572",
+    "specialty-empty-input/agent-inputs.jsonl": "898222c89502ce717e3aa5451fc9ead9bd8cff862ed541f3d51bc27eee0ae69f",
+    "specialty-empty-input/evaluation.jsonl": "c5318e2bbf921263e2ab913cd3ffdb80496b248596ae1355e59d2d3e2cfb6ec4",
+    "specialty-empty-input/instance_ids.txt": "b15daca20d7f0abc079bb0341b8be63edb75676ee2ad296cdd9f5bf05b3bb3c3",
+    "specialty-empty-input/manifest.json": "e7528a0987659e56890b749054cdee3fa5fa7ed2bd405103cd816e5c59419a8a",
+    "specialty-traceback/agent-inputs.jsonl": "480348e588d2373b8d667afb6aa858c3ff49257614fb3d21bcc3ceb6a02d297f",
+    "specialty-traceback/evaluation.jsonl": "c9159abf98159facc2ef29a1ba2d63d60ae0b5d0d80e2514bd9a25a6df7d65e8",
+    "specialty-traceback/instance_ids.txt": "2a70f334b49935248a4f0849d343083b27f458b1e044156aaeec8bf2563401de",
+    "specialty-traceback/manifest.json": "a14b3efe0c0ed367dd4e01c92b9cfb441ca94673139e829320d25eee721a966b"
+  }
+}

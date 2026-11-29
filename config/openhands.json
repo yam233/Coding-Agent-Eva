@@ -1,0 +1,17 @@
+{
+  "sdk_version": "1.64.1",
+  "server_image": "ghcr.io/openhands/agent-server:1.64.1-python@sha256:1f8b6ea3e45da7433d6de7bc7f1e9b885a4888837b02a63a13d9fddec89b1772",
+  "platform": "linux/arm64",
+  "provider": "opencode-go",
+  "base_url": "https://opencode.ai/inference/go/openai/v1",
+  "default_model": "flash",
+  "models": {
+    "flash": "openai/deepseek-v4.1-flash",
+    "pro": "openai/deepseek-v4-pro"
+  },
+  "api_key_file": ".secrets/opencode_api_key",
+  "max_iterations": 8,
+  "max_output_tokens": 4096,
+  "request_timeout_seconds": 120,
+  "num_retries": 0
+}

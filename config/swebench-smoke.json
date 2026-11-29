@@ -1,0 +1,14 @@
+{
+  "derived_dataset": "data/processed/smoke-v1",
+  "instance_id": "sympy__sympy-20590",
+  "platform": "linux/amd64",
+  "official_image": "docker.io/swebench/sweb.eval.x86_64.sympy_1776_sympy-20590:latest@sha256:3a282752833ce34730ee0621e22033501c993f45742775ca57f04c9ff27178a0",
+  "agent_image_tag": "coding-agent-eval/openhands-sympy-20590:smoke-v1",
+  "agent_binary_sha256": "97abaae95836b496831aa216d39dd10ded0146c47071674fa2536e95417b7ecd",
+  "max_iterations": 60,
+  "max_output_tokens": 4096,
+  "request_timeout_seconds": 120,
+  "agent_timeout_seconds": 1200,
+  "evaluation_timeout_seconds": 600,
+  "swebench_version": "4.1.0"
+}
