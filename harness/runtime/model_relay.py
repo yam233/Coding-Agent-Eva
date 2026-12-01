@@ -57,6 +57,7 @@ def _retry_after(value):
 
 class ModelRelay:
     MAX_BYTES = 16 * 1024 * 1024
+    KEEPALIVE_SECONDS = 60.0
     BACKOFF_SECONDS = (2.0, 4.0)
     RETRY_STATUSES = frozenset((429, 502, 503, 504))
 
@@ -91,6 +92,7 @@ class ModelRelay:
         self._pending = set()
         self._log = None
         self._closing = False
+        self._client = None
 
     def _record(self, event, **values):
         value = {'timestamp': datetime.now(timezone.utc).isoformat(), 'event': event, **values}
@@ -115,6 +117,7 @@ class ModelRelay:
                     'request_budget_seconds': self.budget,
                     'network_route': 'explicit_local_proxy' if self._proxy else 'direct',
                     'sdk_retries': 0, 'request_body_preserved': True,
+                    'client_scope': 'relay_lifetime', 'keepalive_seconds': self.KEEPALIVE_SECONDS,
                     'diagnostics_file': 'model-requests.jsonl'}
 
     @staticmethod
@@ -127,58 +130,57 @@ class ModelRelay:
 
         retry_errors = (httpx.ConnectError, httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError)
         started = time.monotonic()
-        async with httpx.AsyncClient(proxy=self._proxy, trust_env=False, follow_redirects=False) as client:
-            for attempt in range(1, self.max_attempts + 1):
-                before, status, delay = time.monotonic(), None, 0.0
-                failure_status = 502
-                fields = {'diagnostic_id': diagnostic_id, 'attempt': attempt}
-                retryable = False
-                try:
-                    remaining = max(0.001, self.budget - (before - started))
-                    timeout = httpx.Timeout(remaining, connect=min(10.0, remaining))
-                    async with client.stream('POST', self.upstream, content=body, headers=headers, timeout=timeout) as response:
-                        status = response.status_code
-                        data = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            if len(data) + len(chunk) > self.MAX_BYTES:
-                                self._record('attempt', **fields, upstream_status=status,
-                                             elapsed_seconds=round(time.monotonic() - before, 4),
-                                             outcome='response_size_limit', retryable=False)
-                                return self._error(502, diagnostic_id)
-                            data.extend(chunk)
-                        delay = _retry_after(response.headers.get('retry-after'))
-                        failure_status = status if 400 <= status < 600 else 502
-                        retryable = status in self.RETRY_STATUSES
-                        self._record('attempt', **fields, upstream_status=status,
-                                     elapsed_seconds=round(time.monotonic() - before, 4),
-                                     response_bytes=len(data), retryable=retryable)
-                        if status == 200:
-                            return 200, bytes(data)
-                        if not retryable:
-                            return self._error(status if 400 <= status < 600 else 502, diagnostic_id)
-                except asyncio.CancelledError:
+        for attempt in range(1, self.max_attempts + 1):
+            before, status, delay = time.monotonic(), None, 0.0
+            failure_status = 502
+            fields = {'diagnostic_id': diagnostic_id, 'attempt': attempt}
+            retryable = False
+            try:
+                remaining = max(0.001, self.budget - (before - started))
+                timeout = httpx.Timeout(remaining, connect=min(10.0, remaining))
+                async with self._client.stream('POST', self.upstream, content=body, headers=headers, timeout=timeout) as response:
+                    status = response.status_code
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(data) + len(chunk) > self.MAX_BYTES:
+                            self._record('attempt', **fields, upstream_status=status,
+                                         elapsed_seconds=round(time.monotonic() - before, 4),
+                                         outcome='response_size_limit', retryable=False)
+                            return self._error(502, diagnostic_id)
+                        data.extend(chunk)
+                    delay = _retry_after(response.headers.get('retry-after'))
+                    failure_status = status if 400 <= status < 600 else 502
+                    retryable = status in self.RETRY_STATUSES
                     self._record('attempt', **fields, upstream_status=status,
                                  elapsed_seconds=round(time.monotonic() - before, 4),
-                                 outcome='deadline_or_shutdown', retryable=False)
-                    raise
-                except retry_errors as error:
-                    failure_status = 504 if isinstance(error, httpx.TimeoutException) else 502
-                    chain = _exception_metadata(error)
-                    retryable = not any(item['type'].endswith('SSLCertVerificationError') for item in chain)
-                    self._record('attempt', **fields, upstream_status=status,
-                                 elapsed_seconds=round(time.monotonic() - before, 4),
-                                 exception_chain=chain, retryable=retryable)
-                except Exception as error:
-                    self._record('attempt', **fields, upstream_status=status,
-                                 elapsed_seconds=round(time.monotonic() - before, 4),
-                                 exception_chain=_exception_metadata(error), retryable=False)
-                    return self._error(502, diagnostic_id)
-                if not retryable or attempt == self.max_attempts:
-                    return self._error(failure_status, diagnostic_id)
-                wait = max(self.BACKOFF_SECONDS[attempt - 1], delay)
-                if wait >= self.budget - (time.monotonic() - started):
-                    return self._error(failure_status, diagnostic_id)
-                await asyncio.sleep(wait)
+                                 response_bytes=len(data), retryable=retryable)
+                    if status == 200:
+                        return 200, bytes(data)
+                    if not retryable:
+                        return self._error(status if 400 <= status < 600 else 502, diagnostic_id)
+            except asyncio.CancelledError:
+                self._record('attempt', **fields, upstream_status=status,
+                             elapsed_seconds=round(time.monotonic() - before, 4),
+                             outcome='deadline_or_shutdown', retryable=False)
+                raise
+            except retry_errors as error:
+                failure_status = 504 if isinstance(error, httpx.TimeoutException) else 502
+                chain = _exception_metadata(error)
+                retryable = not any(item['type'].endswith('SSLCertVerificationError') for item in chain)
+                self._record('attempt', **fields, upstream_status=status,
+                             elapsed_seconds=round(time.monotonic() - before, 4),
+                             exception_chain=chain, retryable=retryable)
+            except Exception as error:
+                self._record('attempt', **fields, upstream_status=status,
+                             elapsed_seconds=round(time.monotonic() - before, 4),
+                             exception_chain=_exception_metadata(error), retryable=False)
+                return self._error(502, diagnostic_id)
+            if not retryable or attempt == self.max_attempts:
+                return self._error(failure_status, diagnostic_id)
+            wait = max(self.BACKOFF_SECONDS[attempt - 1], delay)
+            if wait >= self.budget - (time.monotonic() - started):
+                return self._error(failure_status, diagnostic_id)
+            await asyncio.sleep(wait)
 
     async def _bounded(self, body, headers, diagnostic_id):
         started = time.monotonic()
@@ -196,7 +198,54 @@ class ModelRelay:
                      elapsed_seconds=round(time.monotonic() - started, 4))
         return result
 
+    async def _probe(self, timeout_seconds, diagnostic_id):
+        import httpx
+
+        started = time.monotonic()
+        result = {'diagnostic_id': diagnostic_id, 'method': 'HEAD', 'attempts': 1,
+                  'http_reachable': False, 'upstream_status': None,
+                  'authorization_sent': False, 'timeout_seconds': timeout_seconds}
+        try:
+            # Credentials exist only in each model request's explicit headers.
+            response = await asyncio.wait_for(self._client.head(self.upstream,
+                headers={'User-Agent': 'coding-agent-eval-harness/transport-probe'},
+                timeout=httpx.Timeout(timeout_seconds)), timeout_seconds)
+            result.update(http_reachable=True, upstream_status=response.status_code, outcome='http_response')
+        except asyncio.CancelledError:
+            result['outcome'] = 'shutdown' if self._closing else 'deadline'
+        except Exception as error:
+            result.update(outcome='transport_error', exception_chain=_exception_metadata(error))
+        finally:
+            result['elapsed_seconds'] = round(time.monotonic() - started, 4)
+            self._record('transport_probe', **result)
+        return result
+
+    def probe_connection(self, timeout_seconds=8):
+        """One unauthenticated HEAD; HTTP reachability does not validate the API key/model."""
+        if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
+                or not 0 < timeout_seconds <= 8):
+            raise ValueError('Connection probe budget must be positive and at most 8 seconds')
+        diagnostic_id = uuid.uuid4().hex
+        with self._lock:
+            if self._closing or self._client is None:
+                raise RuntimeError('Model transport connection probe is not available')
+            future = asyncio.run_coroutine_threadsafe(self._probe(timeout_seconds, diagnostic_id), self._loop)
+            self._pending.add(future)
+        try:
+            result = future.result(timeout=timeout_seconds)
+        except (concurrent.futures.TimeoutError, concurrent.futures.CancelledError):
+            future.cancel()
+            result = {'http_reachable': False}
+        finally:
+            with self._lock:
+                self._pending.discard(future)
+        if not result['http_reachable']:
+            raise RuntimeError('Model transport connection probe failed; inspect local diagnostics') from None
+        return result
+
     def __enter__(self):
+        import httpx
+
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -289,6 +338,10 @@ class ModelRelay:
                         owner._pending.discard(future)
                 self.respond(*result)
 
+        # All model calls and the optional probe share this pool on one event loop.
+        self._client = httpx.AsyncClient(proxy=self._proxy, trust_env=False, follow_redirects=False,
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4,
+                               keepalive_expiry=self.KEEPALIVE_SECONDS))
         self._output.mkdir(parents=True, exist_ok=True)
         self._log = (self._output / 'model-requests.jsonl').open('x', encoding='utf-8')
         self._loop = asyncio.new_event_loop()
@@ -298,6 +351,7 @@ class ModelRelay:
             self._server = ThreadingHTTPServer(('0.0.0.0', 0), Handler)
             self._server.daemon_threads = True
         except Exception:
+            asyncio.run_coroutine_threadsafe(self._client.aclose(), self._loop).result(timeout=1)
             self._loop.call_soon_threadsafe(self._loop.stop)
             self._loop_thread.join(timeout=1)
             self._loop.close()
@@ -328,6 +382,7 @@ class ModelRelay:
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            await self._client.aclose()
 
         try:
             asyncio.run_coroutine_threadsafe(drain(), self._loop).result(timeout=1)

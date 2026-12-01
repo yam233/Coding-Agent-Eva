@@ -26,6 +26,9 @@ class ModelRelayTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.requests = []
+        self.head_requests = []
+        self.head_status = 401
+        self.head_delay = 0
         self.statuses = [200]
         self.delay = 0
         self.retry_after = None
@@ -34,12 +37,32 @@ class ModelRelayTests(unittest.TestCase):
         owner = self
 
         class Upstream(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
             def log_message(self, *args):
                 pass
 
+            def handle(self):
+                try:
+                    super().handle()
+                except (ConnectionResetError, BrokenPipeError):
+                    pass  # Cancellation/size-limit tests deliberately close connections.
+
+            def do_HEAD(self):
+                owner.head_requests.append({'path': self.path, 'headers': dict(self.headers),
+                                            'client_address': self.client_address})
+                time.sleep(owner.head_delay)
+                try:
+                    self.send_response(owner.head_status)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
             def do_POST(self):
                 body = self.rfile.read(int(self.headers['Content-Length']))
-                owner.requests.append({'path': self.path, 'body': body, 'headers': dict(self.headers)})
+                owner.requests.append({'path': self.path, 'body': body, 'headers': dict(self.headers),
+                                       'client_address': self.client_address})
                 time.sleep(owner.delay)
                 status = owner.statuses.pop(0) if len(owner.statuses) > 1 else owner.statuses[0]
                 response = (owner.response if status == 200
@@ -105,6 +128,91 @@ class ModelRelayTests(unittest.TestCase):
         self.assertNotIn(relay.token, log)
         attempts = [json.loads(line) for line in log.splitlines() if json.loads(line)['event'] == 'attempt']
         self.assertEqual([item['upstream_status'] for item in attempts], [503, 503, 200])
+
+    def test_sequential_model_requests_reuse_one_upstream_tcp_connection(self):
+        with self.relay(request_budget_seconds=2) as relay:
+            self.assertEqual(self.call(relay)[0], 200)
+            self.assertEqual(self.call(relay)[0], 200)
+            self.assertEqual(relay.summary()['requests'], 2)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.requests[0]['client_address'], self.requests[1]['client_address'])
+
+    def test_unauthenticated_probe_reuses_client_without_counting_as_model_call(self):
+        with self.relay(request_budget_seconds=2) as relay:
+            result = relay.probe_connection(timeout_seconds=1)
+            self.assertTrue(result['http_reachable'])
+            self.assertEqual(result['upstream_status'], 401)
+            self.assertEqual(relay.summary()['requests'], 0)
+            self.assertEqual(relay.summary()['attempts'], 0)
+            self.assertEqual(self.call(relay)[0], 200)
+            self.head_status = 404
+            self.assertEqual(relay.probe_connection(timeout_seconds=1)['upstream_status'], 404)
+            self.assertEqual(relay.summary()['requests'], 1)
+        self.assertEqual(len(self.head_requests), 2)
+        self.assertEqual(self.head_requests[0]['path'], '/v1/chat/completions')
+        self.assertTrue(all('Authorization' not in item['headers'] for item in self.head_requests))
+        self.assertTrue(all(item['client_address'] == self.requests[0]['client_address'] for item in self.head_requests))
+        log = (self.root / 'model-requests.jsonl').read_text()
+        records = [json.loads(line) for line in log.splitlines()]
+        probes = [row for row in records if row['event'] == 'transport_probe']
+        self.assertEqual(len(probes), 2)
+        self.assertEqual(probes[0]['upstream_status'], 401)
+        self.assertEqual(probes[0]['attempts'], 1)
+        self.assertFalse(probes[0]['authorization_sent'])
+        self.assertNotIn('UPSTREAM_SECRET', log)
+
+    def test_probe_has_one_bounded_attempt_and_never_retries(self):
+        self.head_delay = 1
+        with self.relay(request_budget_seconds=2) as relay:
+            started = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, 'connection probe failed'):
+                relay.probe_connection(timeout_seconds=0.15)
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertEqual(relay.summary()['requests'], 0)
+        self.assertEqual(len(self.head_requests), 1)
+        self.assertEqual(self.requests, [])
+        records = [json.loads(line) for line in (self.root / 'model-requests.jsonl').read_text().splitlines()]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['event'], 'transport_probe')
+        self.assertEqual(records[0]['attempts'], 1)
+        self.assertIsNone(records[0]['upstream_status'])
+
+    def test_stop_processing_cancels_probe_and_rejects_probe_after_stop(self):
+        self.head_delay = 1
+        with self.relay(request_budget_seconds=2) as relay:
+            errors = []
+            def probe():
+                try:
+                    relay.probe_connection(timeout_seconds=2)
+                except RuntimeError as error:
+                    errors.append(str(error))
+            client = threading.Thread(target=probe, daemon=True)
+            client.start()
+            deadline = time.monotonic() + 1
+            while not self.head_requests and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(len(self.head_requests), 1)
+            started = time.monotonic()
+            relay.stop_processing()
+            client.join(timeout=0.5)
+            self.assertFalse(client.is_alive())
+            self.assertLess(time.monotonic() - started, 0.8)
+            self.assertEqual(errors, ['Model transport connection probe failed; inspect local diagnostics'])
+            with self.assertRaisesRegex(RuntimeError, 'not available'):
+                relay.probe_connection(timeout_seconds=1)
+            self.assertEqual(relay.summary()['requests'], 0)
+        self.assertEqual(len(self.head_requests), 1)
+        self.assertEqual(self.requests, [])
+        records = [json.loads(line) for line in (self.root / 'model-requests.jsonl').read_text().splitlines()]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['outcome'], 'shutdown')
+
+    def test_probe_rejects_invalid_or_overlong_budget_without_network(self):
+        with self.relay(request_budget_seconds=2) as relay:
+            for value in (True, 0, -1, 8.01, float('inf'), float('nan')):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    relay.probe_connection(timeout_seconds=value)
+        self.assertEqual(self.head_requests, [])
 
     def test_authentication_error_is_not_retried_or_reflected(self):
         self.statuses = [401]

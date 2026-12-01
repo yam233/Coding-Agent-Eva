@@ -327,6 +327,30 @@ def run_agent_phase(conversation, prompt, cfg, report, recorded, on_deadline, se
         raise RuntimeError('Agent deadline reached; stopped owned execution without a submission') from None
 
 
+def create_conversation(agent, workspace, session, cfg, on_event, report):
+    """Disable the SDK's extra title request only for bounded host-relay runs."""
+    if not cfg.get('model_transport'):
+        from openhands.sdk import Conversation
+        return Conversation(agent=agent, workspace=workspace, conversation_id=session,
+            max_iteration_per_run=cfg['max_iterations'], callbacks=[on_event], visualizer=None)
+    from openhands.sdk import RemoteConversation
+    from openhands.sdk.conversation.request import StartConversationRequest
+    from openhands.sdk.subagent.registry import get_registered_agent_definitions
+    from openhands.sdk.tool.registry import get_tool_module_qualnames
+    from openhands.sdk.workspace import LocalWorkspace
+    request = StartConversationRequest(agent=agent,
+        workspace=LocalWorkspace(working_dir=workspace.working_dir), conversation_id=session,
+        max_iterations=cfg['max_iterations'], initial_message=None, autotitle=False,
+        tool_module_qualnames=get_tool_module_qualnames(),
+        agent_definitions=get_registered_agent_definitions(),
+        tags=dict(workspace.default_conversation_tags or {}))
+    report['autotitle'] = False
+    conversation = RemoteConversation.create(workspace, request, callbacks=[on_event], visualizer=None)
+    # The factory default is True, while the public create API defaults to False.
+    conversation.delete_on_close = True
+    return conversation
+
+
 def execute(config_path, output, model_alias='flash'):
     cfg, row, manifest, sources = load_task(config_path, output)
     config_path, output = Path(config_path).resolve(), Path(output).resolve()
@@ -443,6 +467,7 @@ def execute(config_path, output, model_alias='flash'):
                 'upstream_base_url': oh['base_url'], 'max_attempts': cfg['request_max_attempts'],
                 'request_total_timeout_seconds': cfg['request_total_timeout_seconds'],
                 'proxy_url': cfg.get('model_proxy_url'), 'sdk_retries': 0}
+            report['autotitle'] = False
         report['sdk_version'] = version('openhands-sdk')
         if report['sdk_version'] != oh['sdk_version']:
             raise RuntimeError('SDK version differs from pinned configuration')
@@ -454,10 +479,13 @@ def execute(config_path, output, model_alias='flash'):
             raise RuntimeError('Agent image is not based on the pinned official image')
         report.update(agent_image_id=image['Id'], agent_image_created=image['Created'],
                       official_base_image_id=official['Id'], litellm_local_model_cost_map=True)
-        from openhands.sdk import LLM, Agent, Conversation, Tool
+        from openhands.sdk import LLM, Agent, Tool
         from openhands.tools.file_editor import FileEditorTool
         from openhands.tools.terminal import TerminalTool
         from openhands.workspace import DockerWorkspace
+        if relay_started:
+            # No credentials/model request; fail before spending container startup time.
+            report['model_transport']['connection_probe'] = relay.probe_connection(timeout_seconds=8)
         with DockerWorkspace(server_image=image['Id'], platform=cfg['platform'], working_dir='/testbed',
                 volumes=[], forward_env=['OH_SESSION_API_KEYS_0', 'LITELLM_LOCAL_MODEL_COST_MAP'],
                 detach_logs=False, health_check_timeout=60 if relay_started else 300) as workspace:
@@ -489,8 +517,7 @@ def execute(config_path, output, model_alias='flash'):
                 extra_headers={'User-Agent': 'coding-agent-eval-harness/0.1 OpenHands/1.64.1',
                                'x-opencode-session': str(session)}),
                 tools=[Tool(name=TerminalTool.name), Tool(name=FileEditorTool.name)])
-            conversation = Conversation(agent=agent, workspace=workspace, conversation_id=session,
-                max_iteration_per_run=cfg['max_iterations'], callbacks=[on_event], visualizer=None)
+            conversation = create_conversation(agent, workspace, session, cfg, on_event, report)
             try:
                 clean = workspace.execute_command('cd /testbed && git status --porcelain', timeout=30)
                 if clean.exit_code or clean.stdout.strip():

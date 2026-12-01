@@ -4,6 +4,16 @@
 
 用户于2026-12-01确认：单条Agent实际执行最多300秒，超时停止整个批次并定位；镜像准备和官方判分分别计时。新策略文件为 `config/execution-gold30-v3.json`，原v2策略与已完成记录保留。
 
+### v3实际停止与v4后续实验
+
+v3的15535 Agent派生镜像已一次构建成功，用时126.452秒。实际Agent启动于22:49:03，约10.024秒后因TLS握手EOF失败停批；两条不同正文的模型请求各3次传输尝试，全部未收到上游HTTP响应。日志中的502是本机转发器对连接失败的映射，不是OpenCode返回的HTTP502。容器确认清理，未生成预测或官方判分；当前有效官方结果仍为2/30。
+
+用户确认没有手动切换网络。事后的无鉴权curl和同版本httpx检查恢复HTTP可达；Clash日志只确认同一代理规则，没有具体TLS故障原因。“绕过HTTP代理”也仍经过系统TUN，因此不能称为真正直连，更不能宣称已定位到某个代理节点或服务端故障。原始失败保存在v3目录及 `tls-incident.json`，不覆盖或重试该目录。
+
+后续v4使用同一300秒策略和既定30条任务：每个任务复用一个HTTP客户端连接池；同一路由做一次最多8秒、不带鉴权的HEAD检查，失败则在创建Agent容器前停机；关闭SDK默认的额外自动标题模型调用，保留任务、模型参数、工具、会话和清理语义。HTTP可达检查不是模型评测或稳定性保证；这些改动减少不必要的握手，不能证明外部网络故障已经修复。v4目录为 `outputs/gold30-20261201-execution-v4/`，仍只读复用2条历史有效结果。
+
+v4离线套件325项通过，基础环境跳过22项依赖SDK/httpx的测试；已在锁定SDK环境覆盖relay20项及runner22项（含2项实际SDK创建请求测试），全部通过。独立审查通过，连接复用和鉴权隔离由真实本地HTTP服务验证，无外部模型调用。
+
 新实验目录 `outputs/gold30-20261201-execution-v3/` 只读复用两个有效官方结果：历史 `django__django-14855` 和v2的 `sympy__sympy-19007`；二者保留原始预算，不能作为统一5分钟策略的成绩。余下28条仍是原候选清单，不重新筛选任务。首条新执行为 `scikit-learn__scikit-learn-15535`。
 
 v2在15535准备Agent镜像时停止，尚未调用模型。原Ubuntu archive源经当前代理返回502；同一源改HTTPS仍连接失败。四个suite的 `https://mirrors.aliyun.com/ubuntu/` 索引下载均完整成功。v3只在Agent派生镜像中显式选择该镜像源，保持Ubuntu发行版、suite、组件和原始签名校验，官方判分基础镜像不变。APT超时、快速失败和本任务进程组取消均独立于Agent300秒预算。
@@ -12,17 +22,17 @@ v2在15535准备Agent镜像时停止，尚未调用模型。原Ubuntu archive源
 
 Agent到时先阻断模型转发并取消在途请求，再强制移除本任务容器（命令10秒、核验5秒上限），不再等待远端状态或SDK无界清理，不导出预测。执行耗时与停止清理耗时分别记录；新任务提示说明实际预算与定向测试要求，保留原始issue并记录提示版本/哈希。用固定15535镜像执行的无模型容器探针已验证：1秒到期，约1.195秒返回，容器确认移除，未生成预测。证据：`.cache/reliable-execution-setup/deadline-real-probe/result.json`。
 
-恢复前还须核验实际镜像构建。任何超时、连接重试耗尽、镜像下载或清理异常仍立即停批，不清除失败状态，不自动重跑。新attempt与所有历史失败并存，实际进度以 `progress.json` 为准。
+任何超时、连接重试耗尽、镜像下载或清理异常仍立即停批，不清除失败状态，不自动重跑。新attempt与所有历史失败并存，实际进度以 `progress.json` 为准。
 
 v3最终离线套件318项通过（基础环境缺少httpx而跳过15项；这15项已在OpenHands环境全部通过）。镜像准备的24项定向测试包含真实子进程SIGTERM及heartbeat存在时的二次ALRM/INT/TERM，确认错误保留、构建组回收；独立审查无剩余阻塞发现。该测试结果不表示30条模型评测完成。
 
 ```bash
 caffeinate -i .venv/bin/python -m harness.batch_run \
-  --registry outputs/gold30-20261201-execution-v3/registry.json \
-  --output outputs/gold30-20261201-execution-v3 \
+  --registry outputs/gold30-20261201-execution-v4/registry.json \
+  --output outputs/gold30-20261201-execution-v4 \
   --execution-policy config/execution-gold30-v3.json \
-  --seed-run-map outputs/gold30-20261201-execution-v3/seed-run-map.json \
-  --agent-environment outputs/gold30-20261201-execution-v3/agent-environment.json \
+  --seed-run-map outputs/gold30-20261201-execution-v4/seed-run-map.json \
+  --agent-environment outputs/gold30-20261201-execution-v4/agent-environment.json \
   --limit 1
 ```
 

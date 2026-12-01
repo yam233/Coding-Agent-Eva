@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import uuid
 
 from harness.common.paths import ROOT
 from harness.datasets.prepare_gold import read_candidates
@@ -293,6 +294,76 @@ class RunGoldTaskTests(unittest.TestCase):
         self.assertIn('300 seconds', bounded)
         self.assertIn('targeted tests', bounded)
         self.assertTrue(bounded.endswith(row['problem_statement']))
+
+    @unittest.skipUnless(importlib.util.find_spec('openhands'), 'Requires pinned .venv-openhands SDK')
+    def test_relay_conversation_disables_title_in_real_sdk_creation_payload(self):
+        import httpx
+        from openhands.sdk import Agent, LLM, RemoteConversation, Tool
+        from openhands.sdk.subagent import registry
+        from openhands.sdk.subagent.schema import AgentDefinition
+        from openhands.tools.file_editor import FileEditorTool
+        from openhands.tools.terminal import TerminalTool
+        received, registered, connections = [], [], []
+        session = uuid.UUID('6d8cc5ba-27f7-4017-a1aa-20df4676ad62')
+        callback = lambda event: None
+        report = {}
+        agent = Agent(llm=LLM(model='openai/offline-test', api_key='offline-not-a-key',
+                             base_url='http://127.0.0.1:1/v1', num_retries=0),
+                      tools=[Tool(name=TerminalTool.name), Tool(name=FileEditorTool.name)])
+        definition = AgentDefinition(name='offline-reviewer', description='Offline registration fixture',
+                                     tools=['terminal'])
+        returned = SimpleNamespace(id=session, delete_on_close=False,
+                                   _start_observability_span=lambda *a, **k: None)
+        def transport(request):
+            self.assertEqual((request.method, request.url.path), ('POST', '/api/conversations'))
+            payload = json.loads(request.content)
+            received.append(payload)
+            return httpx.Response(200, json={'id': str(session)})
+        def connected(workspace, info, callbacks, visualizer):
+            connections.append((workspace, callbacks, visualizer))
+            return returned
+        with httpx.Client(base_url='http://offline.test', transport=httpx.MockTransport(transport)) as client:
+            workspace = SimpleNamespace(client=client, working_dir='/testbed',
+                default_conversation_tags={'evaluation': 'gold-candidate-v1'},
+                register_conversation=registered.append)
+            with patch.dict(registry._agent_factories, {'offline-reviewer':
+                    registry.AgentFactory(lambda llm: agent, definition)}, clear=True), \
+                    patch.object(RemoteConversation, '_from_info', side_effect=connected):
+                conversation = self.api.create_conversation(agent, workspace, session,
+                    {'model_transport': 'host-relay-v1', 'max_iterations': 17}, callback, report)
+        self.assertEqual(len(received), 1)
+        payload = received[0]
+        self.assertIs(payload['autotitle'], False)
+        self.assertEqual(payload['conversation_id'], str(session))
+        self.assertEqual(payload['max_iterations'], 17)
+        self.assertEqual(payload['workspace']['working_dir'], '/testbed')
+        self.assertEqual(payload['tags'], {'evaluation': 'gold-candidate-v1'})
+        self.assertIsNone(payload.get('initial_message'))
+        self.assertEqual(payload['agent']['llm']['model'], 'openai/offline-test')
+        self.assertEqual([tool['name'] for tool in payload['agent']['tools']], ['terminal', 'file_editor'])
+        self.assertIn('terminal', payload['tool_module_qualnames'])
+        self.assertIn('file_editor', payload['tool_module_qualnames'])
+        self.assertEqual(payload['agent_definitions'][0]['name'], 'offline-reviewer')
+        self.assertEqual(payload['agent_definitions'][0]['tools'], ['terminal'])
+        self.assertEqual(registered, [str(session)])
+        self.assertEqual(connections, [(workspace, [callback], None)])
+        self.assertIs(conversation, returned)
+        self.assertTrue(conversation.delete_on_close)
+        self.assertIs(report['autotitle'], False)
+
+    @unittest.skipUnless(importlib.util.find_spec('openhands'), 'Requires pinned .venv-openhands SDK')
+    def test_legacy_conversation_keeps_factory_defaults(self):
+        import openhands.sdk
+        agent, workspace, callback = object(), object(), lambda event: None
+        session, report = uuid.uuid4(), {}
+        returned = object()
+        with patch.object(openhands.sdk, 'Conversation', return_value=returned) as factory:
+            conversation = self.api.create_conversation(agent, workspace, session,
+                {'max_iterations': 17}, callback, report)
+        factory.assert_called_once_with(agent=agent, workspace=workspace, conversation_id=session,
+            max_iteration_per_run=17, callbacks=[callback], visualizer=None)
+        self.assertIs(conversation, returned)
+        self.assertNotIn('autotitle', report)
 
 
 if __name__ == '__main__':
