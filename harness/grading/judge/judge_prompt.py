@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 
+from harness.grading.judge.judge_client import JudgeInputLimit
 from harness.grading.coding_rubric import DIMENSIONS, score_review
 from harness.common.paths import ROOT
 from harness.grading.score_run import digest, object_digest
@@ -462,7 +463,7 @@ def build_request(issue, events, identity, hard, rubric, *, run_evidence, max_in
     messages.append({'role': 'user', 'content': _json(data)})
     encoded = _json(messages).encode('utf-8')
     if len(encoded) > max_input_bytes:
-        raise ValueError(f'context_limit: {len(encoded)} input bytes exceeds {max_input_bytes}; no truncation performed')
+        raise JudgeInputLimit(len(encoded), max_input_bytes, issues=projection['issues'])
     return {'messages': messages, 'input_sha256': hashlib.sha256(encoded).hexdigest(),
             'projection': projection, 'omissions': omissions,
             'example_ids': [e['id'] for e in examples], 'example_instance_ids': [],

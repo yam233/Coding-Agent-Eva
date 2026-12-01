@@ -38,7 +38,7 @@ def _write(path, value):
             temp.unlink(missing_ok=True)
 
 
-def begin(cache_dir, *, identity, source, result, condition, agent_condition_sha256, prompt_version,
+def begin(cache_dir, *, identity, source, result, condition, agent_condition_sha256, judge_version, prompt_version,
           purpose, cache_key, wire_sha256):
     folder = cache_dir / 'attempts'
     folder.mkdir(exist_ok=True)
@@ -49,7 +49,7 @@ def begin(cache_dir, *, identity, source, result, condition, agent_condition_sha
               'timestamp': datetime.now(timezone.utc).isoformat(), 'run_id': identity['run_id'],
               'instance_id': identity['instance_id'], 'source_run_dir': str(source), 'result_dir': str(result),
               'identity_sha256': fingerprint(identity), 'condition': condition,
-              'agent_condition_sha256': agent_condition_sha256, 'judge_version': 'coding-judge-v1',
+              'agent_condition_sha256': agent_condition_sha256, 'judge_version': judge_version,
               'prompt_version': prompt_version, 'cache_key': cache_key, 'wire_sha256': wire_sha256,
               'usage_normalized': normalize_usage(None)}
     _write(path, record)

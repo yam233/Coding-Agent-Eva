@@ -202,6 +202,18 @@ def aggregate_usage(usages):
     return {'totals': totals, 'known_subtotals': known, 'known_attempts_by_metric': coverage}
 
 
+def settle_token_reservation(normalized, input_bound, output_cap):
+    """Charge missing usage conservatively and latch on any supplied overrun evidence."""
+    reserved = input_bound + output_cap
+    total = normalized['total_tokens']
+    input_floor, output_floor = _token_floors(normalized['billed_tokens'], normalized['input_tokens'],
+                                             normalized['output_tokens'], normalized['cache_read_tokens'],
+                                             normalized['reasoning_tokens'])
+    observed = max(normalized['reported_total_tokens'] or 0, input_floor + output_floor)
+    charge = max(total if total is not None else reserved, observed)
+    return charge, input_floor > input_bound or output_floor > output_cap or observed > reserved
+
+
 class BudgetLedger:
     def __init__(self, config, model=None, output=None):
         validate_budget(config, model)
@@ -257,13 +269,8 @@ class BudgetLedger:
             if entry['settled']:
                 raise ValueError('Attempt already settled')
             reserved = entry['input'] + entry['output']
-            total = normalized['total_tokens']
-            input_floor, output_floor = _token_floors(normalized['billed_tokens'], normalized['input_tokens'],
-                                                      normalized['output_tokens'], normalized['cache_read_tokens'],
-                                                      normalized['reasoning_tokens'])
-            observed_floor = max(normalized['reported_total_tokens'] or 0, input_floor + output_floor)
-            actual = max(total if total is not None else reserved, observed_floor)
-            if input_floor > entry['input'] or output_floor > entry['output'] or observed_floor > reserved:
+            actual, overrun = settle_token_reservation(normalized, entry['input'], entry['output'])
+            if overrun:
                 self.exhausted_reason = 'token_reservation_exceeded'
             self._accounted_tokens += actual - reserved
             for key, value in entry['money'].items():

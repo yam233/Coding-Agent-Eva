@@ -134,9 +134,10 @@ def _judge_rows(judges, journals):
     rows = [_judge_row(folder) for folder in sorted({Path(p).resolve() for p in judges})]
     seen_journals = {}
     for folder in sorted({Path(p).resolve() for p in journals}):
-        if not folder.is_dir():
-            raise ValueError('Judge attempt journal directory is missing')
-        for path in sorted(folder.glob('*.json')):
+        if not folder.is_dir() and not folder.is_file():
+            raise ValueError('Judge attempt journal path is missing')
+        paths = sorted(folder.glob('*.json')) if folder.is_dir() else [folder]
+        for path in paths:
             entry = judge_journal.read(path)
             attempt = entry['attempt_id']
             if seen_journals.setdefault(attempt, entry) != entry:
@@ -277,7 +278,7 @@ def build_report(*, runs=(), experiments=(), judges=(), judge_attempts=()):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('run', 'experiment', 'judge', 'judge-attempts'):
-        parser.add_argument('--' + arg, action='append', type=Path, default=[], metavar='DIR')
+        parser.add_argument('--' + arg, action='append', type=Path, default=[], metavar='FILE_OR_DIR' if arg == 'judge-attempts' else 'DIR')
     args = parser.parse_args()
     if not any((args.run, args.experiment, args.judge, args.judge_attempts)):
         parser.error('Provide at least one Agent, Judge result or Judge attempt directory')

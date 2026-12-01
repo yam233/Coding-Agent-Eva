@@ -12,17 +12,19 @@ Judge输入为原始issue、OpenHands原生轨迹的可见行动/观察/消息�
 
 ## 单条与批量使用
 
+默认付费范围为固定 30 条候选。范围外小样本诊断须使用 `--purpose diagnostic`，校准后的试用须指定 `--purpose pilot --calibration <校准目录>`。诊断和试用每次操作各限 3 个付费名额。v2 候选、离线双条件对照和记账命令见[运行预算与 Judge 对照](resource-budget.md)。
+
 ```bash
 # 只准备请求与证据，不调用模型
 .venv/bin/python -m harness.grading.judge.judge_run prepare outputs/swebench/<run_id> --output outputs/judge/<new-preflight>
 
-# 使用已有官方判分；只调用Judge一次
-.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --output outputs/judge/<new-result>
+# 单条诊断，复用已有官方判分，未命中缓存时最多发出一次请求
+.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --purpose diagnostic --output outputs/judge/<new-result>
 
 # 已导出patch但还没有grading目录时，先调用原官方判分入口
-.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --grade-if-missing --output outputs/judge/<new-result>
+.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --purpose diagnostic --grade-if-missing --output outputs/judge/<new-result>
 
-# 真实轨迹就绪后，顺序批量评分；run-map为instance_id到run目录/null的JSON
+# 仅对固定30条候选的已就绪轨迹顺序评分，run-map 为 instance_id 到 run 目录/null 的 JSON
 .venv/bin/python -m harness.grading.judge.judge_batch --run-map outputs/gold-run-map.json --output outputs/judge/<new-batch>
 ```
 

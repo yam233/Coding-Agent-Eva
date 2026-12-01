@@ -23,6 +23,13 @@ _FIELDS = {'config_version', 'provider', 'source_config', 'base_url', 'model_id'
            'timeout_seconds', 'max_input_bytes', 'max_response_bytes', 'num_retries'}
 
 
+class JudgeInputLimit(ValueError):
+    def __init__(self, size, limit, *, omissions=None, issues=None):
+        super().__init__(f'context_limit: {size} input bytes exceeds {limit}')
+        self.details = {'reason': 'context_limit', 'input_bytes': size, 'max_input_bytes': limit,
+                        'observation_omissions': omissions or [], 'projection_issues': issues or []}
+
+
 class JudgeClientError(RuntimeError):
     """Safe structured transport failure without provider bodies or headers."""
 
@@ -36,13 +43,21 @@ class JudgeClientError(RuntimeError):
 
 
 def _configuration(value):
-    if not isinstance(value, dict) or set(value) != _FIELDS:
+    v2 = isinstance(value, dict) and value.get('config_version') == 'coding-judge-client-v2'
+    expected = _FIELDS | {'prompt_version', 'observation_excerpt'} if v2 else _FIELDS
+    if not isinstance(value, dict) or set(value) != expected:
         raise ValueError('Judge config has missing or unsupported fields; never store API keys in it')
     result = dict(value)
     for name in ('config_version', 'provider', 'source_config', 'base_url', 'model_id', 'key_env', 'key_file'):
         if not isinstance(result[name], str) or not result[name].strip() or result[name] != result[name].strip():
             raise ValueError('Judge config contains an invalid text field')
-    if result['config_version'] != 'coding-judge-client-v1':
+    if v2:
+        excerpt = result['observation_excerpt']
+        sizes = {'threshold_utf8_bytes': 8192, 'head_utf8_bytes': 4096, 'tail_utf8_bytes': 4096}
+        if (result['prompt_version'] != 'coding-judge-prompt-v2' or result['max_output_tokens'] != 4096
+                or excerpt != sizes or any(type(v) is not int for v in excerpt.values())):
+            raise ValueError('Unsupported concise Judge prompt, cap or excerpt policy')
+    elif result['config_version'] != 'coding-judge-client-v1':
         raise ValueError('Unsupported Judge client configuration version')
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', result['key_env']):
         raise ValueError('Invalid credential environment variable name')
@@ -109,6 +124,8 @@ def visible_response(response):
     """Select visible text and safe accounting from a live, cached or imported envelope."""
     if not isinstance(response, dict):
         raise ValueError('Expected Judge response object')
+    if any(response.get(k) is not None and not isinstance(response[k], str) for k in ('content', 'model')):
+        raise ValueError('Expected visible Judge text and model name')
     accounting = _accounting(response.get('usage'))
     supplied = response.get('usage_normalized')
     if supplied is not None:
@@ -175,7 +192,7 @@ def wire_body(messages, config):
                'messages': _message_payload(messages)}
     body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8')
     if len(body) > config['max_input_bytes']:
-        raise ValueError('Judge input exceeds max_input_bytes; request was not truncated or sent')
+        raise JudgeInputLimit(len(body), config['max_input_bytes'])
     return body
 
 

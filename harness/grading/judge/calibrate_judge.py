@@ -13,6 +13,7 @@ from harness.gold.gold_adjudication import adjudicate
 from harness.gold.gold_workflow import (_agreement, _bytes, _check_sources, _child, _context,
     _future, _json, _lines, _output, _validate_round)
 from harness.grading.judge import cache, policy
+from harness.grading.judge.judge_version import JudgeVersion
 from harness.grading.judge.judge_client import load_config
 from harness.grading.judge.judge_metrics import compare_judge_reviews
 from harness.common.paths import ROOT
@@ -106,10 +107,12 @@ def _judge(folder, wrapper, selected, sources, scratch, index):
     config = load_config(config_path)
     if manifest.get('model_id') != config['model_id']:
         raise ValueError('Judge model differs from its configuration snapshot')
-    prompt_hash = judge_prompt.prompt_digest()
-    if manifest.get('prompt_sha256') != prompt_hash:
+    version = JudgeVersion(config)
+    prompt_hash = version.prompt_digest()
+    if (manifest.get('prompt_sha256') != prompt_hash or manifest.get('prompt_version') != version.prompt_version
+            or manifest.get('judge_version') != version.version):
         raise ValueError('Judge prompt fingerprint differs from the current version')
-    for path in (judge_prompt.EXAMPLES_PATH, ROOT / 'harness/grading/judge/judge_prompt.py', ROOT / 'harness/grading/judge/judge_client.py'):
+    for path in (*version.source_paths, ROOT / 'harness/grading/judge/judge_prompt.py', ROOT / 'harness/grading/judge/judge_client.py'):
         _bytes(path, sources)
     task = agent_input(selected[identity['instance_id']])
     if _json(folder / 'task.json', sources) != task:
@@ -121,9 +124,9 @@ def _judge(folder, wrapper, selected, sources, scratch, index):
     rubric = load_rubric()
     run_dir = Path(wrapper['run_dir']).resolve()
     terminal, sidecars = judge_prompt.terminal_evidence(run_dir, _json(run_dir / 'run.json', sources), events, sources)
-    rebuilt = judge_prompt.build_request(task['problem_statement'], events, identity,
+    rebuilt = version.build(task['problem_statement'], events, identity,
         evidence['sources']['hard'], rubric, run_evidence=evidence['sources']['run'],
-        max_input_bytes=config['max_input_bytes'], terminal=terminal)
+        terminal=terminal)
     if rebuilt['projection']['needs_review']:
         raise ValueError('Judge projected evidence requires review and cannot qualify for calibration')
     request = _json(folder / 'request.json', sources)
@@ -136,10 +139,12 @@ def _judge(folder, wrapper, selected, sources, scratch, index):
     if (not isinstance(response.get('model'), str) or not response['model'].strip()
             or manifest.get('returned_model') != response['model']):
         raise ValueError('Judge returned model identity is missing or inconsistent')
-    parsed = judge_prompt.parse_response(response.get('content'), identity=identity,
+    if version.concise and response.get('finish_reason') != 'stop':
+        raise ValueError('Concise Judge requires a complete model answer')
+    parsed = version.parse(response.get('content'), identity=identity,
         hard=evidence['sources']['hard'], trace=evidence['trace'], rubric=rubric,
         sources=evidence['sources'], model_id=config['model_id'], reviewed_at=review.get('reviewed_at'),
-        projection=rebuilt['projection'])
+        request=rebuilt, events=events, terminal=terminal)
     if parsed != review:
         raise ValueError('Judge review differs from its validated response')
     receipt_path = folder / 'receipt.json'

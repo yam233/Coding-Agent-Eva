@@ -9,7 +9,7 @@ from harness.common.paths import ROOT
 from harness.common.swebench_artifacts import agent_input
 from harness.datasets.prepare_gold import OUTPUT, read_candidates
 from harness.grading.coding_rubric import RUBRIC_PATH
-from harness.grading.judge import judge_prompt
+from harness.grading.judge.judge_version import JudgeVersion, SCHEMA
 from harness.grading.judge.judge_client import load_config
 from harness.grading.score_run import digest
 
@@ -19,11 +19,12 @@ SELECTED_MANIFEST = 'b1e4429f942644bb445560115e6d251aeb113fcdee02674cc9168bba7c5
 
 def condition(config_path):
     config = load_config(config_path)
+    version = JudgeVersion(config)
     return {'policy_sha256': digest(POLICY_PATH), 'judge_config_sha256': digest(config_path),
             'provider': config['provider'], 'endpoint': config['base_url'], 'model_id': config['model_id'],
-            'prompt_sha256': judge_prompt.prompt_digest(), 'examples_sha256': digest(judge_prompt.EXAMPLES_PATH),
-            'rubric_sha256': digest(RUBRIC_PATH), 'projection_version': judge_prompt.PROJECTION_VERSION,
-            'response_schema': 'coding-judge-visible-review-v1'}
+            'prompt_sha256': version.prompt_digest(), 'examples_sha256': version.examples_digest(),
+            'rubric_sha256': digest(RUBRIC_PATH), 'projection_version': version.projection_version,
+            'response_schema': SCHEMA}
 
 
 def pinned_candidates(folder=OUTPUT):
@@ -42,7 +43,7 @@ def pinned_candidates(folder=OUTPUT):
 
 class Admission:
     """One operation (including mixed diagnostic conditions), one POST per planned slot."""
-    def __init__(self, plan, *, purpose='candidate', calibration=None, expected_keys=None):
+    def __init__(self, plan, *, purpose='candidate', calibration=None, expected_keys=None, check_plan=None):
         from harness.grading.judge.judge_run import _task
         policy = json.loads(POLICY_PATH.read_bytes())
         limits = {'candidate': 30, 'diagnostic': 3, 'pilot': 3}
@@ -57,6 +58,7 @@ class Admission:
         if (purpose == 'pilot') != (calibration is not None):
             raise ValueError('Pilot admission requires an explicit calibration artifact')
         self._calibration = Path(calibration).resolve() if calibration is not None else None
+        self._check_plan = check_plan
         self._purpose = purpose
         self._slots = {}
         self._spent = set()
@@ -126,6 +128,8 @@ class Admission:
                 # of prior hashes. Reproduce the entire calibration before a POST.
                 verify_pilot(self._calibration, self._slots[key])
                 self.check(folder, config, cache_key)
+            if self._check_plan is not None:
+                self._check_plan()
             if check_target is not None:
                 check_target()
             self._spent.add(key)

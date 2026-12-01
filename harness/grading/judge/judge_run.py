@@ -8,11 +8,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from harness.grading.coding_rubric import load_rubric, score_review
 from harness.grading.hard_grade import _dataset_row, load_hard_grade
-from harness.grading.judge.judge_client import load_config, request_completion, visible_response
+from harness.grading.judge.judge_client import JudgeInputLimit, load_config, request_completion, visible_response
+from harness.grading.judge.judge_version import JudgeVersion
+from harness.grading.judge.judge_replay import replay_binding
 from harness.grading.judge import attempts, cache, judge_prompt, policy
 from harness.runtime.run_gold_task import agent_condition
 from harness.runtime.usage import fingerprint, normalize_usage, strict_json
@@ -23,7 +26,7 @@ from harness.common.swebench_artifacts import agent_input
 
 CONFIG_PATH = ROOT / 'config/judge-v1.json'
 CODE_FILES = ('harness/reporting.py', 'harness/grading/judge/judge_run.py', 'harness/grading/judge/judge_prompt.py', 'harness/grading/judge/judge_client.py',
-              'harness/grading/judge/attempts.py', 'harness/grading/judge/cache.py', 'harness/grading/judge/policy.py', 'harness/runtime/usage.py',
+              'harness/grading/judge/judge_replay.py', 'harness/grading/judge/attempts.py', 'harness/grading/judge/cache.py', 'harness/grading/judge/policy.py', 'harness/runtime/usage.py',
               'harness/runtime/terminal_policy.py', 'harness/grading/grade_swebench.py', 'harness/common/swebench_artifacts.py')
 
 
@@ -83,12 +86,13 @@ def _grade(run_dir, metadata):
 
 
 def _execute(run_dir, output, config_path, *, execute, response_path=None, grade_if_missing=False,
-             admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None, _batch_cache=None):
+             admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None, _batch_cache=None, _response_sha256=None):
     run_dir = Path(run_dir).resolve()
     output = _target(output, run_dir)
     config_path = Path(config_path).resolve()
     config_sha = digest(config_path)
     config = load_config(config_path)
+    version = JudgeVersion(config)
     if digest(config_path) != config_sha:
         raise ValueError('Judge config changed while loading')
     metadata, task, sources = _task(run_dir)
@@ -111,13 +115,8 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
     if grade_if_missing:
         _grade(run_dir, metadata)
     sources[str(config_path)] = config_sha
-    for path in [policy.POLICY_PATH, judge_prompt.EXAMPLES_PATH, *(ROOT / p for p in CODE_FILES)]:
+    for path in [policy.POLICY_PATH, *version.source_paths, *(ROOT / p for p in CODE_FILES)]:
         sources[str(path)] = digest(path)
-    response_bytes = None
-    if response_path is not None:
-        response_path = Path(response_path).resolve()
-        response_bytes = response_path.read_bytes()
-        sources[str(response_path)] = hashlib.sha256(response_bytes).hexdigest()
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.judge-', dir=output.parent))
     failure, request, response, review = None, None, None, None
@@ -125,6 +124,10 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
     key, wire_hash, origin, attempt_id = None, None, None, None
     stack = ExitStack()
     attempt = None
+    transport_started = None
+    transport_elapsed = None
+    legacy_bare = False
+    replay_kind = None
 
     def check_evidence():
         _check(sources)
@@ -144,14 +147,15 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
             raise ValueError('Judge target request changed before transport')
 
     def before_send():
-        nonlocal attempt, attempt_id, stage
+        nonlocal attempt, attempt_id, stage, transport_started
         admission.consume(run_dir, config_path, key, check_target=check_target)
         attempt = attempts.begin(cache_dir, identity=evidence['identity'], source=run_dir,
                                  result=_result_location or output, condition=condition, purpose=purpose,
                                  agent_condition_sha256=fingerprint(agent_condition(metadata)),
-                                 prompt_version=judge_prompt.PROMPT_VERSION, cache_key=key, wire_sha256=wire_hash)
+                                 judge_version=version.version, prompt_version=version.prompt_version, cache_key=key, wire_sha256=wire_hash)
         attempt_id = attempt[1]['attempt_id']
         stage = 'model_request'
+        transport_started = monotonic()
 
     try:
         analyze_run(run_dir, staging / 'analysis')
@@ -164,30 +168,48 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
             sources[str(ROOT / name)] = expected
         evidence = json.loads((staging / 'analysis/evidence.json').read_text())
         score = json.loads((staging / 'analysis/score.json').read_text())
-        if not evidence['trace']['integrity']['structurally_valid']:
-            raise ValueError('Trace is structurally invalid; repair/archive evidence before judging')
         events_bytes = (run_dir / 'events.jsonl').read_bytes()
         if hashlib.sha256(events_bytes).hexdigest() != evidence['trace']['sha256']:
             raise ValueError('Source changed before Judge projection')
-        events = [json.loads(line) for line in events_bytes.decode('utf-8').splitlines()]
         rubric = load_rubric()
         dump(staging / 'task.json', task)
         dump(staging / 'evidence.json', evidence)
         (staging / 'events.jsonl').write_bytes(events_bytes)
         try:
+            stage = 'trace_integrity'
+            if not evidence['trace']['integrity']['structurally_valid']:
+                raise ValueError('Structurally invalid trace requires review')
+            events = [json.loads(line) for line in events_bytes.decode('utf-8').splitlines()]
             stage = 'terminal_evidence'
             terminal, sidecars = judge_prompt.terminal_evidence(run_dir, metadata, events, sources)
             stage = 'prepare'
-            request = judge_prompt.build_request(task['problem_statement'], events, evidence['identity'],
+            request = version.build(task['problem_statement'], events, evidence['identity'],
                 evidence['sources']['hard'], rubric, run_evidence=evidence['sources']['run'],
-                max_input_bytes=config['max_input_bytes'], terminal=terminal)
+                terminal=terminal)
             dump(staging / 'request.json', request)
             key, wire_hash = cache.request_fingerprints(request, config, condition, task, evidence, sidecars)
             if execute:
                 stage = 'response_import' if mode == 'replay' else 'cache_lookup'
                 entry_path = None
-                if response_bytes is not None:
+                if response_path is not None:
+                    response_path = Path(response_path).resolve()
+                    with response_path.open('rb') as handle:
+                        response_bytes = handle.read(config['max_response_bytes'] + 1)
+                    if len(response_bytes) > config['max_response_bytes']:
+                        raise ValueError('Imported Judge response exceeds the configured byte limit')
+                    sources[str(response_path)] = hashlib.sha256(response_bytes).hexdigest()
+                    if _response_sha256 is not None and sources[str(response_path)] != _response_sha256:
+                        raise ValueError('Replay response changed after comparison preparation')
+                    binding = replay_binding(response_path, staging, {
+                        'max_response_bytes': config['max_response_bytes'], 'identity': evidence['identity'],
+                        'source_run_dir': str(run_dir), 'judge_config_sha256': config_sha,
+                        'model_id': config['model_id'], 'prompt_version': version.prompt_version, 'prompt_sha256': version.prompt_digest(),
+                        'input_sha256': request['input_sha256'], 'cache_key': key, 'wire_sha256': wire_hash, 'condition': condition})
+                    if binding['sha256'] != sources[str(response_path)]:
+                        raise ValueError('Replay source changed')
+                    replay_kind = binding['kind']
                     imported = strict_json(response_bytes)
+                    legacy_bare = not version.concise and isinstance(imported, dict) and 'content' not in imported
                     response = imported if isinstance(imported, dict) and 'content' in imported else {
                         'content': json.dumps(imported, ensure_ascii=False),
                         'model': config['model_id'], 'usage': None}
@@ -207,6 +229,9 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                                 receipt = getattr(exc, 'receipt', {})
                                 attempts.settle(attempt, receipt.get('usage_normalized', normalize_usage(None)))
                             raise
+                        finally:
+                            if transport_started is not None:
+                                transport_elapsed = monotonic() - transport_started
                         if attempt_id is None:
                             raise RuntimeError('Missing paid transport admission')
                 stage = 'response_validation'
@@ -218,12 +243,12 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                               'input_sha256': request['input_sha256'], 'timestamp': now(), 'response_sha256': object_digest(response),
                               'parser_sha256': sources[str(ROOT / 'harness/grading/judge/judge_prompt.py')]}
                 dump(staging / 'response.json', response)
-                if response['finish_reason'] != 'stop' and not (mode == 'replay' and response['finish_reason'] is None):
+                if response['finish_reason'] != 'stop' and not legacy_bare:
                     raise ValueError('Incomplete Judge response')
-                review = judge_prompt.parse_response(response['content'], identity=evidence['identity'],
+                review = version.parse(response['content'], identity=evidence['identity'],
                     hard=evidence['sources']['hard'], trace=evidence['trace'], rubric=rubric,
                     sources=evidence['sources'], model_id=config['model_id'], reviewed_at=now(),
-                    projection=request['projection'])
+                    request=request, events=events, terminal=terminal)
                 if request['projection']['needs_review'] and review['trace_assessment']['complete_for_scoring']:
                     review = None
                     raise ValueError('Known projection gaps cannot be declared complete')
@@ -233,6 +258,8 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
             # Never serialize arbitrary exception text: providers may echo credentials/body.
             failure = {'stage': stage, 'type': type(exc).__name__, 'scores_imputed': False}
+            if isinstance(exc, JudgeInputLimit):
+                failure.update(exc.details)
             if type(getattr(exc, 'status_code', None)) is int:
                 failure['status_code'] = exc.status_code
             failed_receipt = getattr(exc, 'receipt', None)
@@ -248,13 +275,14 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                    'attempt_id': attempt_id, 'cache_key': key, 'origin': origin}
         dump(staging / 'receipt.json', receipt)
         dump(staging / 'score.json', score)
-        manifest = {'judge_version': 'coding-judge-v1', 'stage': 'judge_result' if execute else 'judge_request',
+        manifest = {'judge_version': version.version, 'stage': 'judge_result' if execute else 'judge_request',
                     'status': status, 'mode': mode, 'purpose': receipt['purpose'], 'cache_key': key,
                     'policy_sha256': condition['policy_sha256'], 'condition': condition, 'wire_sha256': wire_hash,
+                    'phase_elapsed_seconds': {'transport': transport_elapsed}, 'replay_kind': replay_kind,
                     'created_at': now(), 'timezone': 'Asia/Shanghai',
                     'identity': evidence['identity'], 'source_run_dir': str(run_dir),
                     'judge_config_path': str(config_path), 'judge_config_sha256': sources[str(config_path)],
-                    'prompt_version': judge_prompt.PROMPT_VERSION, 'prompt_sha256': prompt_digest(),
+                    'prompt_version': version.prompt_version, 'prompt_sha256': version.prompt_digest(),
                     'input_sha256': request['input_sha256'] if request else None,
                     'model_id': config['model_id'], 'returned_model': response.get('model') if response else None,
                     'example_instance_ids': request.get('example_instance_ids', []) if request else [],
@@ -287,11 +315,11 @@ def prepare(run_dir, output, config_path=CONFIG_PATH):
 
 
 def run(run_dir, output, config_path=CONFIG_PATH, response_path=None, grade_if_missing=False, *,
-        admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None, _batch_cache=None):
+        admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None, _batch_cache=None, _response_sha256=None):
     return _execute(run_dir, output, config_path, execute=True, response_path=response_path,
                     grade_if_missing=grade_if_missing, admission=admission, purpose=purpose,
                     calibration=calibration, cache_dir=cache_dir, fresh_candidate=fresh_candidate, _result_location=_result_location,
-                    _batch_cache=_batch_cache)
+                    _batch_cache=_batch_cache, _response_sha256=_response_sha256)
 
 
 def main():
