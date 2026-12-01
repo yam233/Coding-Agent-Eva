@@ -115,7 +115,7 @@ class Admission:
         self._check_sources()
         return key
 
-    def consume(self, folder, config, cache_key):
+    def consume(self, folder, config, cache_key, *, check_target=None):
         with self._lock:
             key = self.check(folder, config, cache_key)
             if key in self._spent:
@@ -125,6 +125,9 @@ class Admission:
                 # A new official report or extra file is invisible to an inventory
                 # of prior hashes. Reproduce the entire calibration before a POST.
                 verify_pilot(self._calibration, self._slots[key])
+                self.check(folder, config, cache_key)
+            if check_target is not None:
+                check_target()
             self._spent.add(key)
 
 

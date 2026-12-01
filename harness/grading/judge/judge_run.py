@@ -133,10 +133,19 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         if load_hard_grade(run_dir, metadata) != evidence['sources']['hard']:
             raise ValueError('Official hard evidence changed during Judge analysis')
 
+    def check_target():
+        check_evidence()
+        # The actual request is fixed once serialized. Re-read dynamic terminal
+        # dependencies (including absent files), condition and body identity
+        # against the source-bound task/evidence after any pilot verification.
+        terminal_now, hashes_now = judge_prompt.terminal_evidence(run_dir, metadata, events, {})
+        current = cache.request_fingerprints(request, config, policy.condition(config_path), task, evidence, hashes_now)
+        if terminal_now != terminal or current != (key, wire_hash):
+            raise ValueError('Judge target request changed before transport')
+
     def before_send():
         nonlocal attempt, attempt_id, stage
-        check_evidence()
-        admission.consume(run_dir, config_path, key)
+        admission.consume(run_dir, config_path, key, check_target=check_target)
         attempt = attempts.begin(cache_dir, identity=evidence['identity'], source=run_dir,
                                  result=_result_location or output, condition=condition, purpose=purpose,
                                  agent_condition_sha256=fingerprint(agent_condition(metadata)),
@@ -259,11 +268,13 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         if output.exists():
             raise FileExistsError('Output appeared during Judge analysis')
         staging.rename(output)
+        if _batch_cache is not None:
+            _batch_cache.bind_child(output, manifest, check_target if key is not None else check_evidence)
         if status == 'scored_candidate' and mode == 'live':
             if _batch_cache is None:
                 cache.publish(entry_path, key, response, origin)
             else:
-                _batch_cache.defer(stack, entry_path, key, response, origin, check_evidence)
+                _batch_cache.defer(stack, entry_path, key, response, origin)
         return manifest
     finally:
         stack.close()

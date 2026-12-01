@@ -141,7 +141,10 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
                 if result['status'] == 'scored_candidate':
                     original = None
                     if purpose == 'candidate' and result.get('mode') == 'cache_reused':
-                        original = cache.original_candidate(json.loads((child / 'receipt.json').read_bytes()))
+                        receipt = json.loads((child / 'receipt.json').read_bytes())
+                        original = cache.original_candidate(receipt)
+                        if original:
+                            batch_cache.bind_original(original, receipt)
                     judge_map[case['instance_id']] = original or str(final_child)
             except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
                 # Do not retain arbitrary provider or filesystem exception text.
@@ -168,6 +171,7 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
                     'files_sha256': {p.relative_to(staging).as_posix(): digest(p)
                                      for p in sorted(staging.rglob('*')) if p.is_file()}}
         dump(staging / 'manifest.json', manifest)
+        batch_cache.validate()
         _unchanged(sources)
         if output.exists():
             raise FileExistsError('Batch output appeared during scoring')

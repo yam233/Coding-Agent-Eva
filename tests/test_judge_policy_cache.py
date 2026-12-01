@@ -104,6 +104,94 @@ class JudgeBoundaryTests(unittest.TestCase):
         self.assertEqual(second, first)
         self.assertEqual(len(self.posts), 1)
 
+    def test_batch_rechecks_earlier_child_sources_before_outer_rename(self):
+        runs = sorted([self.run_dir, self.fixture(self.rows[1])])
+        path = self.root / 'batch-map.json'
+        write_json(path, {run.name: str(run) for run in runs})
+        def post(request, timeout):
+            response = self.post(request, timeout)
+            if len(self.posts) == 2:
+                with (runs[0] / 'events.jsonl').open('a') as stream:
+                    stream.write('\n')
+            return response
+        judge_client.build_opener.return_value.open.side_effect = post
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            judge_batch.build(path, self.root / 'batch', cache_dir=self.cache)
+        self.assertFalse((self.root / 'batch').exists())
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(len(list((self.cache / 'attempts').glob('*.json'))), 2)
+        self.assertFalse(list(self.cache.glob('*.json')))
+
+    def test_batch_rechecks_cached_child_before_outer_rename(self):
+        runs = sorted([self.run_dir, self.fixture(self.rows[1])])
+        judge_run.run(runs[0], self.root / 'live', cache_dir=self.cache)
+        path = self.root / 'batch-map.json'
+        write_json(path, {run.name: str(run) for run in runs})
+        def post(request, timeout):
+            with (runs[0] / 'events.jsonl').open('a') as stream:
+                stream.write('\n')
+            return self.post(request, timeout)
+        judge_client.build_opener.return_value.open.side_effect = post
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            judge_batch.build(path, self.root / 'batch', cache_dir=self.cache)
+        self.assertFalse((self.root / 'batch').exists())
+        self.assertEqual(len(self.posts), 2)
+
+    def test_cache_write_failure_returns_committed_results_with_warning(self):
+        from harness.grading.judge import cache
+        path = self.root / 'map.json'
+        write_json(path, {self.run_dir.name: str(self.run_dir)})
+        original = tempfile.NamedTemporaryFile
+        def fail_cache(*args, **kwargs):
+            if kwargs.get('dir') == self.cache:
+                raise OSError('private fixture detail')
+            return original(*args, **kwargs)
+        with patch.object(tempfile, 'NamedTemporaryFile', side_effect=fail_cache):
+            with self.assertLogs(cache.__name__, 'WARNING') as captured:
+                single = self.judge('published')
+                batch = judge_batch.build(path, self.root / 'batch', cache_dir=self.cache)
+        self.assertEqual(single['status'], 'scored_candidate')
+        self.assertEqual(batch['status'], 'completed_candidate')
+        self.assertEqual(batch, json.loads((self.root / 'batch/manifest.json').read_text()))
+        self.assertEqual(len(captured.records), 2)
+        self.assertNotIn('private fixture detail', str(captured.output))
+        self.assertFalse(list(self.cache.glob('*.json')))
+        self.assertEqual(build_report(judge_attempts=[self.cache / 'attempts'])['judge'][0]['attempts'], 2)
+
+    def test_pilot_rechecks_exact_target_after_cohort_verification_without_spending_slot(self):
+        from harness.grading.judge import calibrate_judge, policy
+        meta = json.loads((self.run_dir / 'run.json').read_text())
+        meta.update(status='patch_exported', container_cleanup='passed')
+        write_json(self.run_dir / 'run.json', meta)
+        prepared = judge_run.prepare(self.run_dir, self.root / 'prepared')
+        cell = (self.run_dir, judge_run.CONFIG_PATH)
+        events_path = self.run_dir / 'events.jsonl'
+        original = events_path.read_bytes()
+        (self.run_dir / 'grading').mkdir()
+        invocation = self.run_dir / 'grading/invocation.json'
+        def changed_events(*args):
+            events_path.write_bytes(original + b'\n')
+            return {}
+        def new_official(*args):
+            write_json(invocation, {})
+            return {}
+        # The full cohort evaluator is covered separately. Its return schedules
+        # a deterministic change in this target while the cohort is being read.
+        with patch.object(calibrate_judge, 'verify_pilot', return_value={}):
+            plan = policy.Admission([cell], purpose='pilot', calibration=self.root / 'calibration',
+                                    expected_keys={cell: prepared['cache_key']})
+        for label, mutate in [('events', changed_events), ('official', new_official)]:
+            with patch.object(calibrate_judge, 'verify_pilot', side_effect=mutate):
+                with self.assertRaisesRegex(ValueError, 'changed'):
+                    self.judge(label, admission=plan)
+            self.assertEqual(len(self.posts), 0)
+            self.assertFalse(list((self.cache / 'attempts').glob('*.json')))
+            events_path.write_bytes(original)
+            invocation.unlink(missing_ok=True)
+        with patch.object(calibrate_judge, 'verify_pilot', return_value={}):
+            self.assertEqual(self.judge('restored', admission=plan)['status'], 'scored_candidate')
+        self.assertEqual(len(self.posts), 1)
+
     def test_diagnostic_cache_cannot_replace_fresh_candidate_trial(self):
         first = self.judge('diagnostic', purpose='diagnostic')
         second = self.judge('reuse')

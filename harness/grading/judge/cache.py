@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
@@ -65,14 +66,30 @@ class BatchPublication:
     def __init__(self):
         self.locks = ExitStack()
         self.pending = []
+        self.children = []
+        self.originals = []
 
-    def defer(self, stack, path, key, response, origin, check_sources):
+    def bind_child(self, folder, manifest, check_sources):
+        self.children.append((folder, manifest, check_sources))
+
+    def bind_original(self, folder, receipt):
+        self.originals.append((folder, receipt))
+
+    def validate(self):
+        for folder, manifest, check_sources in self.children:
+            if verify_bundle(folder) != manifest:
+                raise ValueError('Staged Judge child manifest changed')
+            check_sources()
+        for folder, receipt in self.originals:
+            if original_candidate(receipt) != folder:
+                raise ValueError('Original Judge candidate source changed')
+
+    def defer(self, stack, path, key, response, origin):
         self.locks.enter_context(stack.pop_all())
-        self.pending.append((path, key, response, origin, check_sources))
+        self.pending.append((path, key, response, origin))
 
     def publish(self):
-        for path, key, response, origin, check_sources in self.pending:
-            check_sources()
+        for path, key, response, origin in self.pending:
             publish(path, key, response, origin)
 
 
@@ -86,15 +103,22 @@ def publish(path, key, response, origin):
         raise ValueError('Cannot cache an unpublished or different Judge result')
     entry = {'version': 'judge-cache-v1', 'cache_key': key, 'origin': origin, 'response': response}
     entry['checksum'] = object_digest(entry)
-    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as handle:
-        temp = Path(handle.name)
-        try:
-            json.dump(entry, handle, ensure_ascii=False, allow_nan=False)
-            handle.flush()
-            os.fsync(handle.fileno())
-            temp.replace(path)
-        finally:
-            temp.unlink(missing_ok=True)
+    try:
+        with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as handle:
+            temp = Path(handle.name)
+            try:
+                json.dump(entry, handle, ensure_ascii=False, allow_nan=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+    except OSError as exc:
+        # The verified public result is already committed. Report a failed
+        # optional cache write without losing that success or replaying the POST.
+        logging.getLogger(__name__).warning(
+            'Judge result published at %s; cache entry %s could not be written (%s)',
+            folder, key, type(exc).__name__)
 
 
 def original_candidate(receipt):
