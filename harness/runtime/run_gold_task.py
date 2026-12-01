@@ -19,6 +19,7 @@ import signal
 import subprocess
 import tarfile
 import threading
+import time
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -28,7 +29,7 @@ from harness.datasets.prepare_gold import OUTPUT, read_candidates
 from harness.common.swebench_artifacts import agent_input, prediction, redact
 from harness.common.trace_evidence import analyze_trace
 
-RUNNER_VERSION = 'coding-gold-task-runner-v1'
+RUNNER_VERSION = 'coding-gold-task-runner-v2'
 REQUIRED = ('derived_dataset', 'instance_id', 'platform', 'official_image', 'agent_image_tag',
             'agent_binary_sha256', 'max_iterations', 'max_output_tokens', 'request_timeout_seconds',
             'agent_timeout_seconds', 'evaluation_timeout_seconds', 'swebench_version')
@@ -75,6 +76,17 @@ def load_task(config_path, output):
     if type(cfg.get('temperature', 0)) not in (int, float) or cfg.get('temperature', 0) != 0:
         raise ValueError('This experiment explicitly fixes temperature to zero')
     cfg['temperature'] = 0
+    if cfg.get('model_transport') is not None:
+        if cfg['model_transport'] != 'host-relay-v1':
+            raise ValueError('Unknown model transport')
+        limits = {'request_max_attempts': 3, 'request_total_timeout_seconds': 115,
+                  'idle_timeout_seconds': 300}
+        for name, cap in limits.items():
+            if type(cfg.get(name)) is not int or not 0 < cfg[name] <= cap:
+                raise ValueError('Invalid bounded transport configuration')
+        if (cfg['request_total_timeout_seconds'] >= cfg['request_timeout_seconds']
+                or cfg['idle_timeout_seconds'] > cfg['agent_timeout_seconds']):
+            raise ValueError('Transport/idle budget must fit its outer execution budget')
     rows, manifest = read_candidates(OUTPUT)
     matches = [r for r in rows if r['instance_id'] == cfg['instance_id']]
     if len(matches) != 1:
@@ -189,6 +201,17 @@ def finish_conversation(conversation, container_id, events, output, secret_value
         report.get('partial_patch') is True and can_export_partial(
             report.get('termination_reason'), report.get('execution_status'), events))
     try:
+        if report.get('model_transport') and report.get('status') != 'patch_exported':
+            from harness.runtime.failure_evidence import capture_failure
+            safe = report.get('execution_status') in ('error', 'finished')
+            safe = safe and analyze_trace(events)['integrity']['structurally_valid']
+            terminals = [e['observation'] for e in events if e.get('kind') == 'ObservationEvent'
+                         and e.get('tool_name') == 'terminal' and isinstance(e.get('observation'), dict)]
+            if terminals:
+                last = terminals[-1]
+                safe = safe and type(last.get('exit_code')) is int and last['exit_code'] != -1 and not last.get('timeout', False)
+            report['failure_evidence'] = capture_failure(container_id, report['base_commit'], output,
+                                                        secret_values, verified_stopped=bool(safe))
         if report.get('status') == 'patch_exported' and stopped:
             dump(output / 'tool-output-archive.json', archive_outputs(container_id, events, output, secret_values))
         else:
@@ -224,6 +247,10 @@ def execute(config_path, output, model_alias='flash'):
                  (config_path, 'config/task.json'),
                  (ROOT / 'requirements-openhands.lock.txt', 'requirements-openhands.lock.txt'),
                  (ROOT / 'docker/swebench-agent/Dockerfile', 'docker/swebench-agent/Dockerfile')]
+    if cfg.get('model_transport'):
+        for name in ('model_relay.py', 'failure_evidence.py', 'openhands_config.py'):
+            snapshots.append((ROOT / 'harness/runtime' / name, 'harness/runtime/' + name))
+        snapshots.append((ROOT / 'harness/common/paths.py', 'harness/common/paths.py'))
     for source, name in snapshots:
         raw = source.read_bytes()
         if str(source) in sources and sha(raw) != sources[str(source)]:
@@ -243,10 +270,26 @@ def execute(config_path, output, model_alias='flash'):
     (output / 'issue.md').write_text(prompt, encoding='utf-8')
     counts, recorded = Counter(), []
     stream = (output / 'events.jsonl').open('w', encoding='utf-8')
-    secret_values, container_id = [], None
+    secret_values, container_id, relay = [], None, None
+    relay_started = False
+    started_mono, last_event_mono = None, time.monotonic()
     old_key = os.environ.get('OH_SESSION_API_KEYS_0')
+    previous_term = None
+
+    def checkpoint(stage):
+        value = {'run_id': run_id, 'instance_id': row['instance_id'], 'stage': stage,
+                 'container_id': container_id, 'event_counts': dict(counts), 'updated_at': now()}
+        temp = output / 'runtime-state.json.tmp'
+        dump(temp, value)
+        temp.replace(output / 'runtime-state.json')
+
+    def cancelled(signum, frame):
+        report['termination_reason'] = 'CoordinatorCancellation'
+        raise TimeoutError('Coordinator requested immediate stop')
 
     def on_event(event):
+        nonlocal last_event_mono
+        last_event_mono = time.monotonic()
         payload = redact(event.model_dump(mode='json'), secret_values)
         counts[payload['kind']] += 1
         recorded.append(payload)
@@ -258,18 +301,39 @@ def execute(config_path, output, model_alias='flash'):
         stream.write(json.dumps(payload, ensure_ascii=False) + '\n'); stream.flush()
 
     def timeout_handler(signum, frame):
-        raise TimeoutError('Agent wall-clock budget exhausted')
+        reason = execution_deadline_reason(started_mono, last_event_mono, time.monotonic(), cfg)
+        if reason:
+            report['termination_reason'] = reason
+            raise TimeoutError(reason)
+        signal.alarm(1)
 
     def inspect(ref):
         return json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True, timeout=60))[0]
 
     try:
+        previous_term = signal.signal(signal.SIGTERM, cancelled)
+        checkpoint('starting')
         key = read_api_key(ROOT / oh['api_key_file'])
         secret_values.extend([key, secrets.token_urlsafe(32)])
         os.environ['OH_SESSION_API_KEYS_0'] = secret_values[1]
         os.environ['LITELLM_LOG'] = 'ERROR'
         os.environ['LITELLM_LOCAL_MODEL_COST_MAP'] = 'True'
         logging.disable(logging.CRITICAL)
+        llm_key, llm_base_url = key, oh['base_url']
+        if cfg.get('model_transport'):
+            from harness.runtime.model_relay import ModelRelay
+            relay = ModelRelay(oh['base_url'], key, model, output,
+                               proxy_url=cfg.get('model_proxy_url'),
+                               request_budget_seconds=cfg['request_total_timeout_seconds'],
+                               max_attempts=cfg['request_max_attempts'])
+            relay.__enter__()
+            relay_started = True
+            llm_key, llm_base_url = relay.token, relay.base_url
+            secret_values.append(relay.token)
+            report['model_transport'] = {'mode': 'host-relay-v1', 'agent_base_url': relay.base_url,
+                'upstream_base_url': oh['base_url'], 'max_attempts': cfg['request_max_attempts'],
+                'request_total_timeout_seconds': cfg['request_total_timeout_seconds'],
+                'proxy_url': cfg.get('model_proxy_url'), 'sdk_retries': 0}
         report['sdk_version'] = version('openhands-sdk')
         if report['sdk_version'] != oh['sdk_version']:
             raise RuntimeError('SDK version differs from pinned configuration')
@@ -287,9 +351,10 @@ def execute(config_path, output, model_alias='flash'):
         from openhands.workspace import DockerWorkspace
         with DockerWorkspace(server_image=image['Id'], platform=cfg['platform'], working_dir='/testbed',
                 volumes=[], forward_env=['OH_SESSION_API_KEYS_0', 'LITELLM_LOCAL_MODEL_COST_MAP'],
-                detach_logs=False, health_check_timeout=300) as workspace:
+                detach_logs=False, health_check_timeout=60 if relay_started else 300) as workspace:
             container_id = workspace._container_id
             report['container_id'] = container_id
+            checkpoint('container_ready')
             info = workspace.get_server_info()
             report['server_info'] = {k: info.get(k) for k in ('version','sdk_version','tools_version','workspace_version',
                                                              'build_git_sha','build_git_ref','python_version')}
@@ -305,12 +370,12 @@ def execute(config_path, output, model_alias='flash'):
                 f'test "$(git rev-parse HEAD)" = {base}; test -z "$(git status --porcelain)"; '
                 'test -z "$(git rev-list --all --not HEAD)"; '
                 'git rev-parse HEAD; /opt/miniconda3/envs/testbed/bin/python --version')
-            preflight = workspace.execute_command(command, timeout=180)
+            preflight = workspace.execute_command(command, timeout=60 if relay_started else 180)
             dump(output / 'preflight.json', redact({'exit_code': preflight.exit_code,
                 'stdout': preflight.stdout, 'stderr': preflight.stderr}, secret_values))
             if preflight.exit_code:
                 raise RuntimeError('Repository/image preflight failed')
-            agent = Agent(llm=LLM(model=model, api_key=key, base_url=oh['base_url'], temperature=0,
+            agent = Agent(llm=LLM(model=model, api_key=llm_key, base_url=llm_base_url, temperature=0,
                 max_output_tokens=cfg['max_output_tokens'], timeout=cfg['request_timeout_seconds'], num_retries=0,
                 extra_headers={'User-Agent': 'coding-agent-eval-harness/0.1 OpenHands/1.64.1',
                                'x-opencode-session': str(session)}),
@@ -322,7 +387,9 @@ def execute(config_path, output, model_alias='flash'):
                 if clean.exit_code or clean.stdout.strip():
                     raise RuntimeError('Conversation initialization polluted the repository')
                 previous = signal.signal(signal.SIGALRM, timeout_handler)
-                signal.alarm(cfg['agent_timeout_seconds'])
+                started_mono = last_event_mono = time.monotonic()
+                checkpoint('agent_running')
+                signal.alarm(1)
                 try:
                     conversation.send_message(prompt)
                     conversation.run(timeout=cfg['agent_timeout_seconds'])
@@ -359,6 +426,13 @@ def execute(config_path, output, model_alias='flash'):
         report['status'] = 'failed'
         report['error'] = redact({'type': type(exc).__name__, 'message': str(exc)}, secret_values)
     finally:
+        if relay_started:
+            try:
+                relay.__exit__(None, None, None)
+                report['model_transport']['summary'] = relay.summary()
+            except Exception as exc:
+                report['status'] = 'failed'
+                report['relay_shutdown_error'] = type(exc).__name__
         if container_id:
             try:
                 ensure_container_removed(container_id)
@@ -370,6 +444,8 @@ def execute(config_path, output, model_alias='flash'):
         else:
             os.environ['OH_SESSION_API_KEYS_0'] = old_key
         stream.close()
+        if previous_term is not None:
+            signal.signal(signal.SIGTERM, previous_term)
         report['event_counts'] = dict(counts)
         report['finished_at'] = now()
         report['trace_integrity'] = analyze_trace(recorded, dict(counts))['integrity']
@@ -377,7 +453,16 @@ def execute(config_path, output, model_alias='flash'):
         if changed:
             report['status'] = 'failed'; report['source_change_detected'] = changed
         dump(output / 'run.json', redact(report, secret_values))
+        checkpoint('finalized')
     return report
+
+
+def execution_deadline_reason(started, last_event, current, cfg):
+    if started is not None and current - started >= cfg['agent_timeout_seconds']:
+        return 'AgentWallClockTimeout'
+    if started is not None and cfg.get('idle_timeout_seconds') and current - last_event >= cfg['idle_timeout_seconds']:
+        return 'AgentNoProgressTimeout'
+    return None
 
 
 def main():

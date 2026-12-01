@@ -204,6 +204,8 @@ SWE-bench衍生候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则�
 
 ## 版本变更日志
 
+- 2026-12-01（Asia/Shanghai）：新增固定30条的有界执行策略 `config/execution-gold30-v2.json`，单次模型请求最多3次总尝试/115秒、SDK120秒，Agent600秒/无事件300秒，镜像准备及官方判分各600秒；模型、温度0、迭代和输出token上限不变。与旧20分钟Agent/30分钟判分预算分开记录；历史14855只读复用并保留原预算。新增执行、诊断与恢复实现见[有界执行说明](docs/reliable-execution.md)。未新增或修改衍生数据集，旧实验与评分规则不变。
+
 | 日期（Asia/Shanghai） | 变更 |
 | --- | --- |
 | 2026-11-28 | 固定SWE-bench Lite母库、OpenHands SDK/镜像和2条历史联调集。 |

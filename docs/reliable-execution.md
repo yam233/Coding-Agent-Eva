@@ -1,0 +1,34 @@
+# 固定30条的有界执行与恢复
+
+2026-12-01（Asia/Shanghai）新增执行策略 `config/execution-gold30-v2.json`。任务清单、OpenCode 模型、temperature=0、60次迭代和4096输出token上限不变。请求、任务和判分的试跑预算与旧批次分开记录，不视为相同条件的版本成绩。
+
+## 实现
+
+- `runtime/model_relay.py`：每次运行的本机转发器，仅转发同一非流式 chat-completions 请求字节至原 OpenCode 接口。SDK重试仍为0；转发器最多3次总尝试，所有尝试及退避合计115秒，SDK外层120秒。只对暂时传输错误和429/502/503/504重试，不重放工具动作。实际密钥只用于宿主请求，容器使用临时转发凭据。
+- `model-requests.jsonl`：请求哈希/字节数、尝试次数、耗时、真实HTTP状态及底层异常类型链；不保存正文、密钥和原始错误响应。`upstream_status=null`表示没有收到HTTP响应。HTTP200响应头后正文中断仍是传输失败，转发器不会把它算成功。
+- `runtime/prepare_images.py`：复用核验后的固定镜像、已有OCI归档和缓存层；每个下载块最多2次尝试，下载/导入/构建共享600秒总时限，每5秒记录阶段及字节进度。Docker客户端超时不证明daemon已取消，必须停批调查。
+- `runtime/run_gold_task.py`：Agent上限600秒、无新事件300秒；保存实时运行身份和容器ID；SIGTERM进入收尾。容器健康检查与仓库预检各60秒。新增源码、配置和预算均进入运行快照。
+- `runtime/failure_evidence.py`：确认服务端停止且工具无待完成状态时，最多30秒保存只读Git差异、状态和受限未跟踪文本，脱敏并记哈希。停止状态不明只记录元信息。诊断文件不是预测补丁，不支持自动会话恢复。
+- `batch_run.py`：每实验互斥锁；显式只读复用有效历史官方结果；已有完整补丁可以从判分阶段继续；已有失败attempt或无法核验的中断状态立即停批，不自动重跑整条。官方判分600秒、镜像清理60秒预算；异常均保留证据并标为`needs_investigation`。
+
+## 操作
+
+本次独立目录为 `outputs/gold30-20261201-execution-v2/`，只读复用历史14855官方结果；其余新attempt保存于新目录。先19007、再15535，之后回到候选清单顺序。旧4次运行及旧实验不改写。
+
+```bash
+caffeinate -i .venv/bin/python -m harness.batch_run \
+  --registry outputs/gold30-20261201-execution-v2/registry.json \
+  --output outputs/gold30-20261201-execution-v2 \
+  --execution-policy config/execution-gold30-v2.json \
+  --seed-run-map outputs/gold30-20261201-execution-v2/seed-run-map.json \
+  --agent-environment outputs/gold30-20261201-execution-v2/agent-environment.json \
+  --limit 1 --keep-images
+```
+
+`--limit`按该实验固定执行顺序计数。首条成功后可扩大到2，再继续剩余；`needs_investigation`不会因再次执行命令而自动清除。任何反复连接错误、无进展或超时，先停止并读诊断，再修复；不得通过删除状态或失败目录绕过停机。若修改已绑定源码或策略，建立新实验版本，保留失败attempt和最终选择依据。
+
+## 验证
+
+离线完整套件298项，其中缺少httpx的基础环境明确跳过14项转发测试；14项已在锁定的OpenHands环境单独全部通过。覆盖HTTP503恢复、401不重试、连接失败、HTTP200正文中断、请求总时限、参数不变、秘密脱敏、OCI校验与中断状态禁止重复执行。独立审查发现的错误200响应、恢复重启、清理时限和收尾问题均已修复。
+
+真实运行进度以新目录的 `progress.json`、逐例 `state.json`、`model-requests.jsonl` 和官方 `grading/` 为准。健康检查不是模型评测；该实现说明不表示30条已完成。

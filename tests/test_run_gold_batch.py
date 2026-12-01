@@ -138,6 +138,69 @@ class GoldBatchStopTests(unittest.TestCase):
         self.assertEqual(result['states'][self.keys[1]]['stage'], 'pending')
         self.assertFalse((self.output / 'runs' / self.keys[1]).exists())
 
+    def bounded_policy(self):
+        from test_execution_policy import policy
+        value = policy(); value['first_instances'] = []
+        path = self.root / 'policy.json'
+        path.write_text(json.dumps(value))
+        return path
+
+    def test_bounded_policy_stops_on_any_failed_run_and_does_not_retry_it(self):
+        policy = self.bounded_policy()
+        def execute(args, log, timeout, env=None):
+            self.commands.append(args)
+            if args[2] == 'harness.runtime.run_gold_task':
+                self.write_run(status='failed', termination_reason='AgentNoProgressTimeout')
+            return 0
+        with patch('harness.batch_run.bounded_command', side_effect=execute):
+            result = self.build(execution_policy=policy)
+            self.assert_stopped_at_first(result)
+            self.assertEqual(len(self.commands), 2)  # image preparation and one Agent attempt
+            self.commands.clear()
+            result = self.build(execution_policy=policy)
+            self.assert_stopped_at_first(result)
+            self.assertEqual(self.commands, [])
+
+    def test_interrupted_active_stage_without_run_directory_never_restarts(self):
+        policy = self.bounded_policy()
+        for stage in ('preparing_image', 'agent_running', 'official_grading', 'cleaning'):
+            with self.subTest(stage=stage):
+                path = self.output / 'cases' / self.keys[0] / 'state.json'
+                self.api.dump(path, {'stage': stage})
+                with patch('harness.batch_run.bounded_command') as execute:
+                    result = self.build(execution_policy=policy)
+                self.assert_stopped_at_first(result)
+                execute.assert_not_called()
+
+    def test_bounded_policy_resumes_exported_patch_without_rerunning_agent(self):
+        policy = self.bounded_policy()
+        self.write_run()
+        calls = []
+        def execute(args, log, timeout, env=None):
+            calls.append(args[2])
+            if args[2] == 'harness.grading.grade_swebench':
+                (Path(args[3]) / 'grading').mkdir()
+            return 0
+        with patch('harness.batch_run.bounded_command', side_effect=execute), \
+                patch('harness.batch_run.load_hard_grade', return_value={'status': 'unresolved', 'resolved': False}):
+            result = self.build(execution_policy=policy, limit=1)
+        self.assertEqual(result['states'][self.keys[0]]['stage'], 'completed')
+        self.assertEqual(calls, ['harness.runtime.prepare_images', 'harness.grading.grade_swebench'])
+        self.assertEqual(result['valid_official_results'], 1)
+
+    def test_bounded_policy_does_not_mark_invalid_grading_completed(self):
+        policy = self.bounded_policy()
+        self.write_run()
+        def execute(args, log, timeout, env=None):
+            if args[2] == 'harness.grading.grade_swebench':
+                (Path(args[3]) / 'grading').mkdir()
+            return 0
+        with patch('harness.batch_run.bounded_command', side_effect=execute), \
+                patch('harness.batch_run.load_hard_grade', return_value={'status': 'invalid', 'resolved': None}):
+            result = self.build(execution_policy=policy)
+        self.assert_stopped_at_first(result)
+        self.assertEqual(result['valid_official_results'], 0)
+
     def test_resume_stops_before_any_work_when_any_case_needs_investigation(self):
         self.write_run()
         # Even a later case may own a timed-out process; --limit cannot bypass it.

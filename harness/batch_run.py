@@ -4,13 +4,18 @@ This command really calls the configured Agent and official grader. It never
 reruns an existing run.json, guesses a hard result, or invokes an LLM Judge.
 """
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
+import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
+import signal
+import time
 from zoneinfo import ZoneInfo
 
 from harness.grading.hard_grade import load_hard_grade
@@ -122,6 +127,101 @@ def task_config(record):
             'agent_timeout_seconds': 1200, 'evaluation_timeout_seconds': 1800, 'swebench_version': '4.1.0'}
 
 
+def load_execution_policy(path):
+    path = Path(path).resolve()
+    raw = path.read_bytes()
+    value = json.loads(raw)
+    limits = {'model_request_max_attempts': 3, 'model_request_budget_seconds': 115,
+              'agent_timeout_seconds': 600, 'idle_timeout_seconds': 300,
+              'image_prepare_timeout_seconds': 600, 'evaluation_timeout_seconds': 600}
+    if (not isinstance(value, dict) or set(value) != {*limits, 'version', 'proxy_url', 'first_instances'}
+            or value.get('version') != 'gold30-execution-policy-v1'):
+        raise ValueError('Unexpected execution policy schema')
+    for key, cap in limits.items():
+        if type(value[key]) is not int or not 0 < value[key] <= cap:
+            raise ValueError('Execution policy budget outside bounded range: ' + key)
+    if value['idle_timeout_seconds'] > value['agent_timeout_seconds']:
+        raise ValueError('Idle deadline cannot exceed the Agent deadline')
+    proxy = value['proxy_url']
+    if proxy is not None and (not isinstance(proxy, str) or not re.fullmatch(r'http://127\.0\.0\.1:[0-9]{1,5}', proxy)):
+        raise ValueError('Proxy must be an explicit localhost HTTP endpoint or null')
+    if not isinstance(value['first_instances'], list) or any(not isinstance(x, str) for x in value['first_instances']):
+        raise ValueError('First instances must be a list of instance IDs')
+    return value, {'path': str(path), 'sha256': hashlib.sha256(raw).hexdigest()}
+
+
+def apply_execution_policy(cfg, policy):
+    return dict(cfg, model_transport='host-relay-v1', model_proxy_url=policy['proxy_url'],
+                request_max_attempts=policy['model_request_max_attempts'],
+                request_total_timeout_seconds=policy['model_request_budget_seconds'],
+                agent_timeout_seconds=policy['agent_timeout_seconds'],
+                idle_timeout_seconds=policy['idle_timeout_seconds'],
+                evaluation_timeout_seconds=policy['evaluation_timeout_seconds'])
+
+
+def order_records(records, first):
+    lookup = {r['instance_id']: r for r in records}
+    if len(first) != len(set(first)) or any(key not in lookup for key in first):
+        raise ValueError('Priority order must name distinct selected instances')
+    return [lookup[key] for key in first] + [r for r in records if r['instance_id'] not in first]
+
+
+def load_seed_runs(path, records):
+    """Reuse explicit, valid historical results without rerunning or copying them."""
+    if path is None:
+        return {}, {}
+    path = Path(path).resolve()
+    mapping = json.loads(path.read_text())
+    if not isinstance(mapping, dict) or set(mapping) != {r['instance_id'] for r in records}:
+        raise ValueError('Seed map must contain exactly the selected 30 instances')
+    sources, selected = {str(path): digest(path)}, {}
+    for key, name in mapping.items():
+        if name is None:
+            continue
+        if not isinstance(name, str) or not name:
+            raise ValueError('Seed run must be a directory path or null')
+        folder = Path(name).resolve()
+        metadata = folder / 'run.json'
+        run = json.loads(metadata.read_text())
+        if (run.get('instance_id') != key or run.get('status') != 'patch_exported'
+                or run.get('container_cleanup') != 'passed'):
+            raise ValueError('Seed run is not a finalized matching execution')
+        hard = load_hard_grade(folder, run)
+        if hard['status'] not in ('resolved', 'unresolved'):
+            raise ValueError('Seed run has no valid official grade')
+        for name in ('run.json', 'events.jsonl', 'task.json', 'patch.diff', 'predictions.jsonl'):
+            sources[str(folder / name)] = digest(folder / name)
+        sources.update({str(folder / name): wanted for name, wanted in hard['source_files'].items()})
+        sources.update(hard['dataset_source_files'])
+        selected[key] = {'stage': 'completed', 'run_dir': str(folder), 'run_id': run['run_id'],
+                         'hard_status': hard['status'], 'resolved': hard['resolved'],
+                         'reused_historical_run': True, 'execution_config': run['config']}
+    verify_sources(sources)
+    return selected, sources
+
+
+def verify_sources(sources):
+    if any(not Path(path).is_file() or digest(path) != expected for path, expected in sources.items()):
+        raise ValueError('Bound execution source changed')
+
+
+@contextmanager
+def execution_lock(output):
+    output = Path(output).resolve()
+    if output.is_relative_to(ROOT / 'data'):
+        raise ValueError('Experiment output must be outside datasets')
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / '.execution.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('Another coordinator owns this experiment') from None
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def has_recorded_run(folder):
     return (Path(folder) / 'run.json').is_file()
 
@@ -165,6 +265,27 @@ def command(args, log, timeout, env=None):
             return 124
 
 
+def bounded_command(args, log, timeout, env=None):
+    """End the owned subprocess group on timeout; never silently restart it."""
+    Path(log).parent.mkdir(parents=True, exist_ok=True)
+    with Path(log).open('a') as out:
+        out.write(json.dumps({'started_at': now(), 'command': args, 'timeout_seconds': timeout}) + '\n')
+        out.flush()
+        process = subprocess.Popen(args, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT,
+                                   env=env, start_new_session=True)
+        try:
+            return process.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+            out.write('\nOwned process group stopped; investigate daemon-side resources before another attempt.\n')
+            return 124
+
+
 def prepare_image(record, cfg, case):
     image_record = case / 'images.json'
     old = json.loads(image_record.read_text()) if image_record.exists() else {}
@@ -194,29 +315,69 @@ def prepare_image(record, cfg, case):
     dump(image_record, old)
 
 
-def cleanup_images(record, cfg, case):
+def cleanup_images(record, cfg, case, deadline_seconds=None):
     """Only exact task-specific refs and newly recorded build cache IDs are removed."""
     alias = record['tag_ref'].rsplit(':', 1)[0] + ':harness-' + record['amd64_manifest']['digest'][7:23]
     refs = [cfg['agent_image_tag'], alias, record['pinned_ref'], record['tag_ref']]
     if 'tag_manifest' in record:
         refs.append(record['tag_ref'].rsplit(':', 1)[0] + '@' + record['tag_manifest']['digest'])
     outcomes = []
+    deadline = time.monotonic() + deadline_seconds if deadline_seconds else None
+    def remove(args):
+        if deadline is None:
+            return command(args, case / 'cleanup.log', 120)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes, 'status': 'deadline_exhausted'})
+            raise TimeoutError('Image cleanup deadline exhausted')
+        code = bounded_command(args, case / 'cleanup.log', min(15, remaining))
+        if code == 124:
+            dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes, 'status': 'command_timeout'})
+            raise TimeoutError('Image cleanup command timed out')
+        return code
     for ref in dict.fromkeys(refs):
-        outcomes.append({'reference': ref, 'exit_code': command(['docker', 'image', 'rm', ref], case / 'cleanup.log', 120)})
+        code = remove(['docker', 'image', 'rm', ref])
+        outcomes.append({'reference': ref, 'exit_code': code})
+        if deadline is not None and code:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Image cleanup verification deadline exhausted')
+            check = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', ref],
+                                   capture_output=True, text=True, timeout=min(5, remaining))
+            if check.returncode == 0 or 'No such image' not in check.stderr:
+                dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes, 'status': 'unverified'})
+                raise RuntimeError('Task image cleanup could not be confirmed')
     image_path = case / 'images.json'
     images = json.loads(image_path.read_text()) if image_path.exists() else {}
     for cache_id in images.get('created_cache_ids', []):
-        outcomes.append({'cache_id': cache_id, 'exit_code': command(
-            ['docker', 'buildx', 'prune', '--force', '--filter', 'id=' + cache_id], case / 'cleanup.log', 120)})
+        outcomes.append({'cache_id': cache_id, 'exit_code': remove(
+            ['docker', 'buildx', 'prune', '--force', '--filter', 'id=' + cache_id])})
     dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes})
 
 
-def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_environment=None):
+def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_environment=None,
+          execution_policy=None, seed_run_map=None):
+    if seed_run_map is not None and execution_policy is None:
+        raise ValueError('Historical reuse requires an explicit execution policy')
+    if execution_policy is None:
+        return _build(registry_path, output, model, limit, cleanup, agent_environment)
+    with execution_lock(output):
+        return _build(registry_path, output, model, limit, cleanup, agent_environment,
+                      execution_policy, seed_run_map)
+
+
+def _build(registry_path, output, model='flash', limit=None, cleanup=True, agent_environment=None,
+           execution_policy=None, seed_run_map=None):
     registry_path, output = Path(registry_path).resolve(), Path(output).resolve()
     if output.is_relative_to(ROOT / 'data'):
         raise ValueError('Experiment output must be outside datasets')
     agent_env, environment_binding = load_agent_environment(agent_environment)
     records = load_registry(registry_path)
+    policy, policy_binding = load_execution_policy(execution_policy) if execution_policy else (None, None)
+    reused, reuse_sources = load_seed_runs(seed_run_map, records)
+    if policy:
+        records = order_records(records, policy['first_instances'])
+    invoke = bounded_command if policy else command
     output.mkdir(parents=True, exist_ok=True)
     experiment_path = output / 'experiment.json'
     baseline = {'version': 'coding-gold30-execution-v1', 'registry_path': str(registry_path),
@@ -226,6 +387,18 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
                     'harness/batch_run.py', 'harness/runtime/run_gold_task.py', 'harness/grading/grade_swebench.py',
                     'docker/swebench-agent/Dockerfile', 'config/openhands.json')},
                 'official_grading_unchanged': True, 'judge_called': False}
+    if policy:
+        baseline.update(version='coding-gold30-execution-v2', execution_policy=policy_binding,
+                        policy=policy, historical_reuse_sources=reuse_sources,
+                        execution_order=[r['instance_id'] for r in records],
+                        historical_budgets_may_differ=bool(reused))
+        for name in ('model_relay.py', 'failure_evidence.py', 'prepare_images.py', 'openhands_config.py',
+                     'openhands_runtime.py'):
+            source = ROOT / 'harness/runtime' / name
+            baseline['source_files_sha256'][str(source)] = digest(source)
+        for name in ('harness/common/paths.py', 'harness/common/swebench_artifacts.py',
+                     'harness/common/trace_evidence.py', 'harness/datasets/prepare_gold.py'):
+            baseline['source_files_sha256'][str(ROOT / name)] = digest(ROOT / name)
     if environment_binding is not None:
         baseline['agent_environment'] = environment_binding
     if experiment_path.exists():
@@ -239,14 +412,39 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
     for record in records:
         state_path = output / 'cases' / record['instance_id'] / 'state.json'
         states[record['instance_id']] = json.loads(state_path.read_text()) if state_path.exists() else {'stage': 'pending'}
+        if record['instance_id'] in reused:
+            expected = reused[record['instance_id']]
+            if state_path.exists() and states[record['instance_id']] != expected:
+                raise ValueError('Historical selection differs from recorded case state')
+            states[record['instance_id']] = expected
+            if not state_path.exists():
+                dump(state_path, expected)
 
     def publish():
-        mapping = {key: str(output / 'runs' / key) if has_recorded_run(output / 'runs' / key) else None for key in states}
+        verify_sources(reuse_sources)
+        mapping = {key: (state['run_dir'] if state.get('reused_historical_run') else
+                        str(output / 'runs' / key) if has_recorded_run(output / 'runs' / key) else None)
+                   for key, state in states.items()}
         dump(output / 'run-map.json', mapping)
         dump(output / 'progress.json', {'updated_at': now(), 'states': states,
-             'recorded_runs': sum(x is not None for x in mapping.values()), 'planned': 30})
+             'recorded_runs': sum(x is not None for x in mapping.values()), 'planned': 30,
+             'valid_official_results': sum(s.get('hard_status') in ('resolved', 'unresolved') for s in states.values())})
 
     publish()
+    if policy:
+        for key, state in states.items():
+            if state.get('stage') in ('pending', 'completed', 'needs_investigation'):
+                continue
+            run_path = output / 'runs' / key / 'run.json'
+            previous = json.loads(run_path.read_text()) if run_path.is_file() else {}
+            safe_patch = (state.get('stage') in ('agent_running', 'patch_ready')
+                          and previous.get('instance_id') == key
+                          and previous.get('status') == 'patch_exported'
+                          and previous.get('container_cleanup') == 'passed')
+            if not safe_patch:
+                state.update(stage='needs_investigation', error_type='InterruptedStageUnverified', updated_at=now())
+                dump(output / 'cases' / key / 'state.json', state)
+        publish()
     # A blocked case may still own a live process/container, including one outside
     # this invocation's --limit. Only explicit investigation may clear its state.
     if any(state.get('stage') == 'needs_investigation' for state in states.values()):
@@ -266,20 +464,42 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
 
         try:
             cfg = task_config(record); config_path = case / 'task-config.json'
+            if policy:
+                verify_sources(baseline['source_files_sha256'])
+                verify_sources({policy_binding['path']: policy_binding['sha256']})
+                cfg = apply_execution_policy(cfg, policy)
+                if run_dir.exists():
+                    if not has_recorded_run(run_dir):
+                        raise RuntimeError('Unfinalized previous attempt; no automatic whole-task retry')
+                    previous = json.loads((run_dir / 'run.json').read_text())
+                    if previous.get('status') != 'patch_exported' or previous.get('container_cleanup') != 'passed':
+                        raise RuntimeError('Failed previous attempt; diagnose before creating another experiment')
             if config_path.exists() and json.loads(config_path.read_text()) != cfg:
                 raise ValueError('Existing task configuration differs from this experiment')
             dump(config_path, cfg)
             if shutil.disk_usage(output).free < 12 * 2**30:
                 raise RuntimeError('Less than 12 GiB free disk; refusing another image/task')
-            stage('preparing_image'); prepare_image(record, cfg, case)
+            stage('preparing_image')
+            if policy:
+                args = [str(ROOT / '.venv/bin/python'), '-m', 'harness.runtime.prepare_images',
+                        '--registry', str(registry_path), '--instance-id', key, '--output', str(case),
+                        '--timeout', str(policy['image_prepare_timeout_seconds'])]
+                if policy['proxy_url']:
+                    args += ['--proxy-url', policy['proxy_url']]
+                code = invoke(args, case / 'image-prepare.log', policy['image_prepare_timeout_seconds'] + 15)
+                if code:
+                    raise RuntimeError('Bounded image preparation failed; inspect image-prepare.log')
+            else:
+                prepare_image(record, cfg, case)
             if not has_recorded_run(run_dir):
                 if run_dir.exists():
                     raise ValueError('Incomplete unrecorded run directory; investigate before any retry')
                 verify_agent_environment(environment_binding)
                 stage('agent_running')
                 options = {} if agent_env is None else {'env': agent_env}
-                state['agent_exit_code'] = command([str(ROOT / '.venv-openhands/bin/python'), '-m', 'harness.runtime.run_gold_task',
-                    '--config', str(config_path), '--output', str(run_dir), '--model', model], case / 'agent.log', 2400,
+                state['agent_exit_code'] = invoke([str(ROOT / '.venv-openhands/bin/python'), '-m', 'harness.runtime.run_gold_task',
+                    '--config', str(config_path), '--output', str(run_dir), '--model', model], case / 'agent.log',
+                    cfg['agent_timeout_seconds'] + 150 if policy else 2400,
                     **options)
                 verify_agent_environment(environment_binding)
             if state.get('agent_exit_code') == 124:
@@ -302,10 +522,15 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
                 state['error_type'] = run['termination_reason']
                 stage('needs_investigation')
                 break
+            if policy and run['status'] != 'patch_exported':
+                state['error_type'] = run.get('termination_reason') or 'AgentDidNotExportPatch'
+                stage('needs_investigation')
+                break
             if run['status'] == 'patch_exported' and not (run_dir / 'grading').exists():
                 stage('official_grading')
-                state['grader_exit_code'] = command([str(ROOT / '.venv-swebench/bin/python'), '-m',
-                    'harness.grading.grade_swebench', str(run_dir)], case / 'grader.log', 2400)
+                state['grader_exit_code'] = invoke([str(ROOT / '.venv-swebench/bin/python'), '-m',
+                    'harness.grading.grade_swebench', str(run_dir)], case / 'grader.log',
+                    cfg['evaluation_timeout_seconds'] + 60 if policy else 2400)
             if state.get('grader_exit_code') == 124:
                 state['error_type'] = 'OfficialGraderOuterTimeout'
                 stage('needs_investigation')
@@ -317,9 +542,17 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
             hard = load_hard_grade(run_dir, run)
             dump(case / 'hard-result.json', hard)
             state.update(hard_status=hard['status'], resolved=hard['resolved'])
-            stage('completed')
+            if policy and hard['status'] not in ('resolved', 'unresolved'):
+                state['error_type'] = 'InvalidOfficialGrade'
+                stage('needs_investigation')
+                break
+            stage('cleaning' if policy and cleanup else 'completed')
             if cleanup:
-                cleanup_images(record, cfg, case)
+                if policy:
+                    cleanup_images(record, cfg, case, deadline_seconds=60)
+                    stage('completed')
+                else:
+                    cleanup_images(record, cfg, case)
         except Exception as exc:
             state.update(error_type=type(exc).__name__)
             stage('needs_investigation')
@@ -338,9 +571,14 @@ def main():
     parser.add_argument('--keep-images', action='store_true')
     parser.add_argument('--agent-environment', type=Path,
                         help='Pinned Docker-only JSON environment profile for the Agent subprocess')
+    parser.add_argument('--execution-policy', type=Path, help='Explicit bounded execution/retry policy')
+    parser.add_argument('--seed-run-map', type=Path, help='Explicit 30-case map reusing only valid official results')
     args=parser.parse_args()
-    result=build(args.registry,args.output,args.model,args.limit,not args.keep_images,args.agent_environment)
+    result=build(args.registry,args.output,args.model,args.limit,not args.keep_images,args.agent_environment,
+                 args.execution_policy,args.seed_run_map)
     print(json.dumps({'recorded_runs':result['recorded_runs'],'planned':30},ensure_ascii=False))
+    return 1 if any(s.get('stage') == 'needs_investigation' for s in result['states'].values()) else 0
 
 
-if __name__ == '__main__':main()
+if __name__ == '__main__':
+    raise SystemExit(main())

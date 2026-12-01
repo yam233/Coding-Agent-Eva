@@ -149,6 +149,35 @@ class RunGoldTaskTests(unittest.TestCase):
                 self.api.finish_conversation(conversation, 'container', events(), Path(td), [], report)
             self.assertEqual(order, ['archive','close'])
 
+    def test_total_deadline_cannot_be_extended_by_recent_events(self):
+        cfg = {'agent_timeout_seconds': 600, 'idle_timeout_seconds': 300}
+        self.assertIsNone(self.api.execution_deadline_reason(0, 299, 300, cfg))
+        self.assertEqual(self.api.execution_deadline_reason(0, 0, 300, cfg), 'AgentNoProgressTimeout')
+        self.assertEqual(self.api.execution_deadline_reason(0, 599, 600, cfg), 'AgentWallClockTimeout')
+
+    def test_transport_cannot_retry_beyond_the_sdk_request_deadline(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td); cfg = config()
+            cfg.update(model_transport='host-relay-v1', request_max_attempts=3,
+                       request_total_timeout_seconds=120, idle_timeout_seconds=300)
+            path = root / 'config.json'; path.write_text(json.dumps(cfg))
+            with self.assertRaises(ValueError):
+                self.api.load_task(path, root / 'new-run')
+
+    def test_model_failure_diagnostics_require_verified_stop(self):
+        for status in ('error', 'running'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as td:
+                report = {'status': 'failed', 'execution_status': status,
+                          'termination_reason': 'LLMServiceUnavailableError',
+                          'model_transport': {'mode': 'host-relay-v1'}, 'base_commit': 'a' * 40}
+                conversation = Mock()
+                with patch('harness.runtime.failure_evidence.capture_failure', return_value={'diagnostic_only': True}) as capture:
+                    self.api.finish_conversation(conversation, 'a' * 64, events(), Path(td), [], report)
+                self.assertEqual(capture.call_args.kwargs['verified_stopped'], status == 'error')
+                self.assertEqual(report['status'], 'failed')
+                self.assertFalse((Path(td) / 'predictions.jsonl').exists())
+                conversation.close.assert_called_once_with()
+
 
 if __name__ == '__main__':
     unittest.main()

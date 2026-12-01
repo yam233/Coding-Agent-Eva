@@ -1,0 +1,477 @@
+"""Prepare one registry-pinned image within one wall-clock deadline.
+
+This module never starts an Agent, pulls an unpinned image, or retries a whole
+preparation. Existing caches are read-only; new blobs live in .cache/harness-images.
+Run in the main thread on POSIX so the deadline also interrupts stalled I/O.
+"""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime
+import hashlib
+from http.client import IncompleteRead
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tarfile
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from zoneinfo import ZoneInfo
+
+from harness.common.paths import ROOT
+
+CHUNK_BYTES = 16 * 1024 * 1024
+ARCHIVE_REPORT_GLOB = 'outputs/*/recovery-*/oci-{instance_id}-download*.json'
+
+
+class PreparationTimeout(TimeoutError):
+    """The complete image-preparation budget, not one request budget, expired."""
+
+
+class Budget:
+    def __init__(self, seconds):
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError('Preparation timeout must be a positive finite duration')
+        self.started = time.monotonic()
+        self.deadline = self.started + seconds
+        self.progress = {'stage': 'starting', 'bytes': 0}
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise PreparationTimeout('Image preparation deadline exceeded')
+        return remaining
+
+    def emit(self):
+        print(json.dumps({'image_preparation': self.progress,
+                          'elapsed_seconds': round(time.monotonic() - self.started, 2)}), flush=True)
+
+
+@contextmanager
+def wall_deadline(budget):
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, 'setitimer'):
+        raise RuntimeError('Bounded image preparation requires the POSIX main thread; use its CLI')
+    previous = signal.getsignal(signal.SIGALRM)
+    if signal.getitimer(signal.ITIMER_REAL)[0]:
+        raise RuntimeError('Cannot replace an existing process alarm')
+    def expire(signum, frame):
+        raise PreparationTimeout('Image preparation deadline exceeded')
+    signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, budget.remaining())
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def now():
+    return datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()
+
+
+def save(path, value):
+    path = Path(path)
+    temp = path.with_suffix(path.suffix + '.tmp')
+    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    temp.replace(path)
+
+
+def digest(path, budget):
+    value = hashlib.sha256()
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError('Image artifacts must not be symlinks')
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(4 * 1024 * 1024), b''):
+            budget.remaining()
+            value.update(chunk)
+    return 'sha256:' + value.hexdigest()
+
+
+def _descriptor(item):
+    if (not isinstance(item, dict) or not re.fullmatch(r'sha256:[0-9a-f]{64}', item.get('digest', ''))
+            or type(item.get('size')) is not int or item['size'] < 0):
+        raise ValueError('Invalid content-addressed image descriptor')
+
+
+def load_record(registry_path, instance_id):
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', instance_id):
+        raise ValueError('Invalid instance identifier')
+    raw_registry = Path(registry_path).read_bytes()
+    rows = json.loads(raw_registry)['instances']
+    matches = [row for row in rows if row.get('instance_id') == instance_id]
+    if len(matches) != 1:
+        raise ValueError('Instance must occur exactly once in the pinned registry')
+    record = matches[0]
+    descriptor = record['amd64_manifest']
+    _descriptor(descriptor)
+    raw = descriptor['raw_json'].encode()
+    repository = 'swebench/sweb.eval.x86_64.' + instance_id.replace('__', '_1776_')
+    tag = 'docker.io/' + repository + ':latest'
+    if (record.get('status') != 'resolved' or record.get('repository') != repository
+            or record.get('tag_ref') != tag or record.get('pinned_ref') != tag + '@' + descriptor['digest']
+            or len(raw) != descriptor['size']
+            or 'sha256:' + hashlib.sha256(raw).hexdigest() != descriptor['digest']):
+        raise ValueError('Registry manifest or pinned repository integrity mismatch')
+    manifest = json.loads(raw)
+    if manifest.get('schemaVersion') != 2 or not isinstance(manifest.get('layers'), list):
+        raise ValueError('Expected an OCI/Docker schema-2 image manifest')
+    for item in [manifest['config'], *manifest['layers']]:
+        _descriptor(item)
+    config = record['image_config']
+    if (config.get('digest') != manifest['config']['digest'] or config.get('size') != manifest['config']['size']
+            or config.get('architecture') != 'amd64' or config.get('os') != 'linux'
+            or not isinstance(config.get('rootfs_diff_ids'), list)):
+        raise ValueError('Registry config is not the pinned linux/amd64 image')
+    return record, manifest, hashlib.sha256(raw_registry).hexdigest()
+
+
+def verify_official(record, image):
+    if (not image or image.get('Architecture') != 'amd64' or image.get('Os') != 'linux'
+            or image.get('Descriptor', {}).get('digest') != record['amd64_manifest']['digest']
+            or image.get('RootFS', {}).get('Layers') != record['image_config']['rootfs_diff_ids']):
+        raise ValueError('Docker official image differs from pinned descriptor or RootFS')
+
+
+def verify_agent(record, image):
+    base = record['image_config']['rootfs_diff_ids']
+    if (not image or image.get('Architecture') != 'amd64' or image.get('Os') != 'linux'
+            or image.get('RootFS', {}).get('Layers', [])[:len(base)] != base
+            or any(item.lower().startswith(('http_proxy=', 'https_proxy=', 'all_proxy='))
+                   for item in image.get('Config', {}).get('Env', []))):
+        raise ValueError('Agent image base/architecture/proxy environment is invalid')
+
+
+def image_summary(image):
+    return {key: image[key] for key in ('Id', 'Architecture', 'Os', 'Created', 'Descriptor', 'RootFS') if key in image}
+
+
+def run_command(args, budget, log=None, *, capture=False):
+    """A child can use only the remaining total budget; a timeout is never retried."""
+    options = {'cwd': ROOT, 'stdin': subprocess.DEVNULL, 'text': True, 'timeout': budget.remaining()}
+    if capture:
+        result = subprocess.run(args, capture_output=True, **options)
+    else:
+        with Path(log).open('a') as stream:
+            stream.write(json.dumps({'started_at': now(), 'command': args}) + '\n')
+            stream.flush()
+            result = subprocess.run(args, stdout=stream, stderr=subprocess.STDOUT, **options)
+    budget.remaining()
+    return result
+
+
+def inspect_image(reference, budget):
+    result = run_command(['docker', 'image', 'inspect', reference], budget, capture=True)
+    if result.returncode:
+        if 'No such image' in result.stderr:
+            return None
+        raise RuntimeError('Docker image inspection failed; stop preparation')
+    return json.loads(result.stdout)[0]
+
+
+def reuse_blob(destination, item, directories, budget):
+    if destination.exists():
+        if destination.stat().st_size != item['size'] or digest(destination, budget) != item['digest']:
+            raise ValueError('Existing destination blob is corrupt; refusing to replace it')
+        return destination
+    for directory in directories:
+        source = Path(directory) / item['digest'][7:]
+        if not source.exists():
+            continue
+        if source.stat().st_size != item['size'] or digest(source, budget) != item['digest']:
+            raise ValueError('Existing reusable blob failed checksum validation')
+        os.link(source, destination)
+        return source
+    return None
+
+
+class _Redirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, newurl):
+        if urlsplit(newurl).scheme != 'https':
+            raise ValueError('Registry redirect must use HTTPS')
+        redirected = super().redirect_request(request, fp, code, message, headers, newurl)
+        if redirected is not None and urlsplit(request.full_url).netloc != urlsplit(newurl).netloc:
+            redirected.remove_header('Authorization')
+        return redirected
+
+
+class _Response:
+    def __init__(self, response):
+        self.response, self.status_code, self.headers = response, response.status, response.headers
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.response.close()
+
+    def raise_for_status(self):
+        pass  # urllib raises HTTPError before constructing this wrapper.
+
+    def iter_content(self, size):
+        return iter(lambda: self.response.read(size), b'')
+
+
+class _Session:
+    def __init__(self, proxy_url):
+        self.opener = build_opener(ProxyHandler({'http': proxy_url, 'https': proxy_url}), _Redirect())
+
+    def get(self, url, *, headers=None, timeout=30):
+        return _Response(self.opener.open(Request(url, headers=headers or {}), timeout=timeout))
+
+
+def download_blob(session, repository, token, item, destination, budget, errors):
+    partial = destination.with_suffix('.part')
+    if partial.is_symlink() or (partial.exists() and partial.stat().st_size > item['size']):
+        raise ValueError('Invalid partial blob; refusing to replace it')
+    while not partial.exists() or partial.stat().st_size < item['size']:
+        start = partial.stat().st_size if partial.exists() else 0
+        end = min(start + CHUNK_BYTES, item['size']) - 1
+        for attempt in (1, 2):
+            budget.remaining()
+            offset = partial.stat().st_size if partial.exists() else 0
+            if offset > end:
+                break
+            try:
+                headers = {'Authorization': 'Bearer ' + token(), 'Range': f'bytes={offset}-{end}'}
+                with session.get(f'https://registry-1.docker.io/v2/{repository}/blobs/{item["digest"]}',
+                                 headers=headers, timeout=min(30, budget.remaining())) as response:
+                    response.raise_for_status()
+                    if response.status_code == 206:
+                        expected = f'bytes {offset}-{end}/{item["size"]}'
+                        if response.headers.get('Content-Range') != expected:
+                            raise ValueError('Registry returned an unexpected Content-Range')
+                        length = end - offset + 1
+                    elif response.status_code == 200 and offset == 0:
+                        length = item['size']
+                    else:
+                        raise ValueError('Registry ignored a nonzero byte-range request')
+                    count = 0
+                    with partial.open('ab') as stream:
+                        for chunk in response.iter_content(1024 * 1024):
+                            budget.remaining()
+                            count += len(chunk)
+                            if count > length:
+                                raise ValueError('Response exceeds the pinned blob/range size')
+                            stream.write(chunk)
+                            budget.progress['bytes'] += len(chunk)
+                    if count != length:
+                        raise URLError('Incomplete blob range')
+                break
+            except (URLError, ConnectionError, OSError, IncompleteRead) as exc:
+                if isinstance(exc, PreparationTimeout):
+                    raise
+                code = exc.code if isinstance(exc, HTTPError) else None
+                errors.append({'blob': item['digest'][7:19], 'attempt': attempt,
+                               'error_type': type(exc).__name__, 'http_status': code, 'at': now()})
+                retryable = code is None or code == 429 or 500 <= code < 600
+                if attempt == 2 or not retryable:
+                    raise
+                time.sleep(min(.25, budget.remaining()))
+    if partial.stat().st_size != item['size'] or digest(partial, budget) != item['digest']:
+        raise ValueError('Downloaded blob checksum mismatch; not publishing it')
+    partial.replace(destination)
+
+
+def ready_archive(record, registry_sha, budget):
+    for report_path in sorted(ROOT.glob(ARCHIVE_REPORT_GLOB.format(instance_id=record['instance_id'])), reverse=True):
+        budget.remaining()
+        report = json.loads(report_path.read_text())
+        if (report.get('status') != 'ready_for_import' or report.get('instance_id') != record['instance_id']
+                or report.get('registry_sha256') != registry_sha or report.get('pinned_ref') != record['pinned_ref']):
+            continue
+        path = Path(report['archive_path'])
+        if not path.is_absolute() or not path.resolve().is_relative_to(ROOT / '.cache'):
+            raise ValueError('Ready OCI archive must be inside the local cache')
+        if path.stat().st_size != report['archive_bytes'] or digest(path, budget) != report['archive_sha256']:
+            raise ValueError('Ready OCI archive checksum mismatch')
+        return path, {'path': str(report_path), 'sha256': digest(report_path, budget),
+                      'archive_sha256': report['archive_sha256']}
+    return None, None
+
+
+def build_archive(record, manifest, output, proxy_url, budget, audit):
+    cache = ROOT / '.cache/harness-images/blobs/sha256'
+    cache.mkdir(parents=True, exist_ok=True)
+    reuse = sorted(ROOT.glob('.cache/oci*/blobs/sha256'))
+    session = _Session(proxy_url)
+    cached_token, refreshed = None, 0.0
+    def token():
+        nonlocal cached_token, refreshed
+        if cached_token is None or time.monotonic() - refreshed > 120:
+            url = 'https://auth.docker.io/token?' + urlencode({'service': 'registry.docker.io',
+                   'scope': f'repository:{record["repository"]}:pull'})
+            with session.get(url, timeout=min(15, budget.remaining())) as response:
+                payload = b''.join(response.iter_content(65536))
+            cached_token = json.loads(payload)['token']
+            refreshed = time.monotonic()
+        return cached_token
+    paths = []
+    for item in [*manifest['layers'], manifest['config']]:
+        target = cache / item['digest'][7:]
+        origin = reuse_blob(target, item, reuse, budget)
+        if origin is None:
+            download_blob(session, record['repository'], token, item, target, budget, audit['network_errors'])
+        audit['blobs'].append({'digest': item['digest'], 'size': item['size'],
+                               'origin': 'verified_cache' if origin else 'downloaded', 'path': str(target)})
+        paths.append(target)
+    config = json.loads(paths[-1].read_text())
+    if (config.get('architecture') != 'amd64' or config.get('os') != 'linux'
+            or config.get('rootfs', {}).get('diff_ids') != record['image_config']['rootfs_diff_ids']):
+        raise ValueError('Downloaded config disagrees with the pinned registry metadata')
+    layout = output / 'oci-layout.json'
+    layout.write_text('{"imageLayoutVersion":"1.0.0"}\n')
+    index = output / 'oci-index.json'
+    descriptor = record['amd64_manifest']
+    index.write_text(json.dumps({'schemaVersion': 2, 'manifests': [{
+        'mediaType': manifest['mediaType'], 'digest': descriptor['digest'], 'size': descriptor['size'],
+        'platform': {'os': 'linux', 'architecture': 'amd64'},
+        'annotations': {'org.opencontainers.image.ref.name': record['tag_ref']}}]}) + '\n')
+    manifest_path = output / 'oci-manifest.json'
+    manifest_path.write_text(descriptor['raw_json'])
+    archive = output / 'official.oci.tar'
+    if archive.exists():
+        raise FileExistsError('Refusing to replace an existing OCI archive')
+    with tarfile.open(archive, 'w') as target:
+        for path, name in [(layout, 'oci-layout'), (index, 'index.json'),
+                           (manifest_path, 'blobs/sha256/' + descriptor['digest'][7:]),
+                           *((p, 'blobs/sha256/' + p.name) for p in paths)]:
+            budget.remaining()
+            target.add(path, arcname=name, recursive=False)
+    audit['archive_sha256'] = digest(archive, budget)
+    return archive
+
+
+def _cache_records(budget):
+    result = run_command(['docker', 'buildx', 'du', '--format', 'json'], budget, capture=True)
+    if result.returncode:
+        raise RuntimeError('Cannot record build cache ownership')
+    return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+
+
+def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890', timeout=600):
+    budget = Budget(timeout)
+    record, manifest, registry_sha = load_record(registry_path, instance_id)
+    parsed = urlsplit(proxy_url)
+    if (parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1') or parsed.username
+            or parsed.password or parsed.path or parsed.query or parsed.fragment):
+        raise ValueError('Image preparation requires a credential-free local HTTP proxy')
+    port = parsed.port
+    if port is None:
+        raise ValueError('Local proxy port is required')
+    output = Path(output).resolve()
+    if output.is_relative_to(ROOT / 'data'):
+        raise ValueError('Image preparation cannot write inside datasets')
+    output.mkdir(parents=True, exist_ok=True)
+    number = 1
+    while (output / f'image-preparation-{number:03}.json').exists():
+        number += 1
+    audit_path = output / f'image-preparation-{number:03}.json'
+    audit = {'version': 'bounded-image-preparation-v1', 'instance_id': instance_id,
+             'started_at': now(), 'status': 'preparing', 'timeout_seconds': timeout,
+             'registry_sha256': registry_sha, 'pinned_ref': record['pinned_ref'],
+             'proxy_url': proxy_url, 'network_errors': [], 'blobs': [], 'created_cache_ids': []}
+    images_path = output / 'images.json'
+    old = json.loads(images_path.read_text()) if images_path.exists() else {}
+    if old.get('pinned_ref', record['pinned_ref']) != record['pinned_ref']:
+        raise ValueError('Existing image record belongs to a different pin')
+    def stage(name):
+        budget.progress['stage'] = audit['stage'] = name
+        save(audit_path, audit)
+        budget.emit()
+    stop = threading.Event()
+    def heartbeat():
+        while not stop.wait(5):
+            budget.emit()
+    ticker = threading.Thread(target=heartbeat, daemon=True)
+    ticker.start()
+    try:
+        with wall_deadline(budget):
+            stage('inspect_official')
+            official = inspect_image(record['pinned_ref'], budget)
+            if official is None:
+                stage('prepare_archive')
+                archive, previous = ready_archive(record, registry_sha, budget)
+                if previous:
+                    audit['reused_archive'] = previous
+                else:
+                    archive = build_archive(record, manifest, output, proxy_url, budget, audit)
+                stage('import_archive')
+                result = run_command(['docker', 'load', '--platform', 'linux/amd64', '-i', str(archive)],
+                                     budget, output / 'image-import.log')
+                if result.returncode:
+                    raise RuntimeError('Docker OCI import failed')
+                official = inspect_image(record['pinned_ref'], budget)
+            verify_official(record, official)
+            stage('inspect_agent')
+            agent_tag = 'coding-agent-eval/gold30-' + instance_id.replace('__', '-') + ':v1'
+            agent = inspect_image(agent_tag, budget)
+            if agent is None:
+                stage('build_agent')
+                binary = ROOT / '.cache/agent-binary-context/usr/local/bin/openhands-agent-server'
+                source = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())
+                if digest(binary, budget) != 'sha256:' + source['binary_sha256']:
+                    raise ValueError('Local OpenHands binary differs from pinned source')
+                before = {row['ID'] for row in _cache_records(budget)}
+                audit['build_cache_before_ids'] = sorted(before)
+                save(audit_path, audit)
+                docker_proxy = f'http://host.docker.internal:{port}'
+                result = run_command(['docker', 'build', '--platform', 'linux/amd64', '--build-context',
+                    'agent=.cache/agent-binary-context', '--build-arg', 'TASK_IMAGE=' + record['pinned_ref'],
+                    '--build-arg', 'HTTP_PROXY=' + docker_proxy, '--build-arg', 'HTTPS_PROXY=' + docker_proxy,
+                    '--build-arg', 'NO_PROXY=localhost,127.0.0.1,host.docker.internal',
+                    '--metadata-file', str(output / 'image-build-metadata.json'), '-t', agent_tag,
+                    'docker/swebench-agent'], budget, output / 'image-build.log')
+                added = [row['ID'] for row in _cache_records(budget) if row['ID'] not in before and row.get('Reclaimable') is True]
+                audit['created_cache_ids'] = sorted(set(old.get('created_cache_ids', [])) | set(added))
+                save(images_path, dict(old, pinned_ref=record['pinned_ref'], created_cache_ids=audit['created_cache_ids']))
+                if result.returncode:
+                    raise RuntimeError('Agent image build failed')
+                agent = inspect_image(agent_tag, budget)
+            verify_agent(record, agent)
+            budget.remaining()
+            images = {'pinned_ref': record['pinned_ref'], 'official': image_summary(official),
+                      'agent': image_summary(agent), 'agent_image_tag': agent_tag,
+                      'created_cache_ids': sorted(set(old.get('created_cache_ids', [])) | set(audit['created_cache_ids']))}
+            save(images_path, images)
+            audit.update(status='ready', official_image_id=official['Id'], agent_image_id=agent['Id'])
+            stage('ready')
+    except BaseException as exc:
+        audit.update(status='needs_investigation', error_type=type(exc).__name__,
+                     note='No automatic whole-task retry. Docker daemon completion may need inspection after interruption.')
+        raise
+    finally:
+        stop.set()
+        ticker.join(timeout=.1)
+        audit.update(finished_at=now(), elapsed_seconds=round(time.monotonic() - budget.started, 3),
+                     transferred_bytes=budget.progress['bytes'])
+        save(audit_path, audit)
+    return audit
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--registry', required=True, type=Path)
+    parser.add_argument('--instance-id', required=True)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--proxy-url', default='http://127.0.0.1:7890')
+    parser.add_argument('--timeout', type=float, default=600)
+    args = parser.parse_args()
+    try:
+        result = prepare(args.registry, args.instance_id, args.output, args.proxy_url, args.timeout)
+    except (Exception, KeyboardInterrupt) as exc:
+        print(json.dumps({'status': 'needs_investigation', 'error_type': type(exc).__name__}), flush=True)
+        return 1
+    print(json.dumps({key: result[key] for key in ('instance_id', 'status', 'official_image_id', 'agent_image_id', 'elapsed_seconds')}))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
