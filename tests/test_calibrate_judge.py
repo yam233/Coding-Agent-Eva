@@ -69,9 +69,9 @@ class CalibrateJudgeTests(unittest.TestCase):
             review = wrapper['review']
             response = {key: review[key] for key in ('trace_assessment', 'dimensions', 'attribution')}
             out = cls.root / 'judges' / review['identity']['instance_id']
-            with patch('harness.grading.judge.judge_run.request_completion', return_value={
-                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'usage': {}}):
-                result = judge_run.run(wrapper['run_dir'], out)
+            with patch('harness.grading.judge.judge_run.request_completion', side_effect=lambda *a, before_send: (before_send(), {
+                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'finish_reason': 'stop', 'usage': {}})[1]):
+                result = judge_run.run(wrapper['run_dir'], out, cache_dir=cls.root / 'cache')
             if result['status'] != 'scored_candidate':
                 raise AssertionError('Synthetic Judge fixture did not validate')
             cls.judge_map[review['identity']['instance_id']] = str(out)
@@ -88,6 +88,17 @@ class CalibrateJudgeTests(unittest.TestCase):
             self.assertEqual(report['counts']['gold'], 30)
             self.assertTrue((output / 'manifest.json').exists())
             self.assertTrue((output / 'report.md').exists())
+            from harness.grading.judge import judge_run, policy
+            run = next(iter(self.mapping.values()))
+            plan = policy.Admission([(run, judge_run.CONFIG_PATH)], purpose='pilot', calibration=output)
+            plan.check(run, judge_run.CONFIG_PATH)
+            different = Path(td) / 'different.json'
+            different.write_bytes(judge_run.CONFIG_PATH.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'condition|calibration'):
+                policy.Admission([(run, different)], purpose='pilot', calibration=output)
+            (output / 'calibration.json').write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                plan.check(run, judge_run.CONFIG_PATH)
 
     def test_missing_or_candidate_gold_is_rejected_without_output(self):
         with tempfile.TemporaryDirectory() as td:
@@ -116,10 +127,8 @@ class CalibrateJudgeTests(unittest.TestCase):
             root = Path(td)
             mapping = copy.deepcopy(self.judge_map)
             key = sorted(mapping)[0]
-            shutil.copytree(mapping[key], root / 'replay')
-            manifest = json.loads((root / 'replay/manifest.json').read_text())
-            manifest['mode'] = 'replay'
-            write_json(root / 'replay/manifest.json', manifest)
+            from harness.grading.judge import judge_run
+            judge_run.run(self.mapping[key], root / 'replay', response_path=Path(mapping[key]) / 'response.json')
             mapping[key] = str(root / 'replay')
             write_json(root / 'map.json', mapping)
             report = self.api.build(self.root / 'gold', root / 'map.json', root / 'analysis')
@@ -127,6 +136,36 @@ class CalibrateJudgeTests(unittest.TestCase):
             self.assertFalse(report['calibration_pass'])
             self.assertFalse(report['eligible_for_pilot'])
             self.assertIn('replay_results_exploratory_only', report['unavailable_reasons'])
+
+    def test_cache_reuse_cannot_be_relabeled_as_fresh_live(self):
+        from harness.grading.judge import judge_run
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            key = sorted(self.judge_map)[0]
+            manifest = judge_run.run(self.mapping[key], root / 'hit', cache_dir=self.root / 'cache')
+            self.assertEqual(manifest['mode'], 'cache_reused')
+            write_json(root / 'map.json', {key: str(root / 'hit')})
+            manifest['mode'] = 'live'
+            write_json(root / 'hit/manifest.json', manifest)
+            with self.assertRaisesRegex(ValueError, 'receipt'):
+                self.api.build(self.root / 'gold', root / 'map.json', root / 'bad')
+
+    def test_pilot_rederives_verified_gold_map_and_rejects_edited_pass(self):
+        from harness.grading.judge import judge_run, policy
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            key = sorted(self.judge_map)[0]
+            write_json(root / 'map.json', {key: self.judge_map[key]})
+            self.api.build(self.root / 'gold', root / 'map.json', root / 'partial')
+            data = json.loads((root / 'partial/calibration.json').read_text())
+            data.update(eligible_for_pilot=True, calibration_pass=True, unavailable_reasons=[])
+            write_json(root / 'partial/calibration.json', data)
+            manifest = json.loads((root / 'partial/manifest.json').read_text())
+            manifest['calibration_pass'] = True
+            manifest['files_sha256']['calibration.json'] = digest(root / 'partial/calibration.json')
+            write_json(root / 'partial/manifest.json', manifest)
+            with self.assertRaisesRegex(ValueError, 'calibration|Calibration'):
+                policy.Admission([(self.mapping[key], judge_run.CONFIG_PATH)], purpose='pilot', calibration=root / 'partial')
 
     def test_wrong_manifest_model_fewshot_or_request_binding_rejected(self):
         for mutation in ('model', 'fewshot', 'request', 'config_hash', 'returned_model'):
@@ -191,9 +230,9 @@ class CalibrateJudgeTests(unittest.TestCase):
             response = {name: review[name] for name in ('trace_assessment', 'dimensions', 'attribution')}
             response['dimensions']['planning'].update(status='insufficient_evidence', score=None,
                                                        rationale='Fixture lacks criterion evidence', evidence=[])
-            with patch('harness.grading.judge.judge_run.request_completion', return_value={
-                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'usage': {}}):
-                result = judge_run.run(self.mapping[key], root / 'abstention')
+            with patch('harness.grading.judge.judge_run.request_completion', side_effect=lambda *a, before_send: (before_send(), {
+                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'finish_reason': 'stop', 'usage': {}})[1]):
+                result = judge_run.run(self.mapping[key], root / 'abstention', cache_dir=root / 'cache')
             self.assertEqual(result['status'], 'needs_review')
             result['status'] = 'scored_candidate'
             write_json(root / 'abstention/manifest.json', result)

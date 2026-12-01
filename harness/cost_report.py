@@ -67,6 +67,8 @@ def _judge_row(folder):
         raise ValueError('Judge source run identity mismatch')
     condition = {k: manifest.get(k) for k in ('judge_version', 'model_id', 'judge_config_sha256',
                                                'prompt_version', 'prompt_sha256', 'policy_sha256')}
+    if 'condition' in manifest:
+        condition['judge_condition'] = manifest['condition']
     condition['agent_condition'] = fingerprint(agent_condition(run))
     mode = manifest['mode']
     if mode not in ('live', 'replay', 'prepare', 'cache_reused'):
@@ -81,7 +83,14 @@ def _judge_row(folder):
         normalized = normalize_usage(receipt.get('usage'))
     else:
         validate_normalized_usage(normalized)
-    attempted = not reused and failure.get('stage') != 'prepare'
+    execution = _judge_artifact(folder, 'receipt.json', manifest)
+    if execution or manifest.get('condition') is not None:
+        attempted = execution.get('transport_attempted')
+        if (type(attempted) is not bool or execution.get('mode') != mode
+                or execution.get('version') != 'judge-execution-receipt-v1' or (reused and attempted)):
+            raise ValueError('Invalid Judge execution receipt')
+    else:
+        attempted = not reused and failure.get('stage') != 'prepare'
     summary = dict(aggregate_usage([normalized] if attempted else []), attempts=int(attempted),
                    retry_attempts=0, unknown_usage_attempts=int(attempted and normalized.get('total_tokens') is None))
     row = _row(source, run, condition, reused, manifest['status'], summary, manifest.get('phase_elapsed_seconds'))

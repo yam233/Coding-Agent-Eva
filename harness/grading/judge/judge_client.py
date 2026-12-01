@@ -14,6 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from harness.runtime.usage import normalize_usage, strict_json, validate_normalized_usage
 from harness.runtime.openhands_config import ROOT, read_api_key
 
 CONFIG_PATH = ROOT / 'config/judge-v1.json'
@@ -98,54 +99,94 @@ def _message_payload(messages):
     return messages
 
 
+def _accounting(usage):
+    safe = {name: usage[name] for name in ('prompt_tokens', 'completion_tokens', 'total_tokens')
+            if isinstance(usage, dict) and type(usage.get(name)) is int and usage[name] >= 0}
+    return {'usage': safe if isinstance(usage, dict) else None, 'usage_normalized': normalize_usage(usage)}
+
+
+def visible_response(response):
+    """Select visible text and safe accounting from a live, cached or imported envelope."""
+    if not isinstance(response, dict):
+        raise ValueError('Expected Judge response object')
+    accounting = _accounting(response.get('usage'))
+    supplied = response.get('usage_normalized')
+    if supplied is not None:
+        validate_normalized_usage(supplied)
+        template = normalize_usage(None)
+        normalized = {k: supplied.get(k) for k in template}
+        normalized['billed_tokens'] = {k: supplied.get('billed_tokens', {}).get(k) for k in template['billed_tokens']}
+        if normalized['billing_source'] not in ('free', 'balance', 'go', 'go-plus', 'byok'):
+            normalized['billing_source'] = None
+        accounting['usage_normalized'] = normalized
+    finish = response.get('finish_reason')
+    if finish not in (None, 'stop', 'length', 'content_filter', 'tool_calls', 'function_call'):
+        finish = 'unknown'
+    return {'content': response.get('content'), 'model': response.get('model'), 'finish_reason': finish, **accounting}
+
+
 def _result(raw):
     try:
-        value = json.loads(raw.decode('utf-8'))
-    except (UnicodeError, json.JSONDecodeError):
+        value = strict_json(raw)
+    except (UnicodeError, ValueError, RecursionError):
         raise RuntimeError('Malformed Judge response JSON') from None
     if not isinstance(value, dict):
         raise RuntimeError('Judge response must be an object')
+    usage = value.get('usage')
+    accounting = _accounting(usage)
+
+    def invalid(reason):
+        error = JudgeClientError(reason)
+        error.receipt = accounting
+        return error
+
+    if usage is not None and (not isinstance(usage, dict) or any(
+            name in usage and name not in accounting['usage']
+            for name in ('prompt_tokens', 'completion_tokens', 'total_tokens'))):
+        raise invalid('Invalid Judge usage metadata')
     choices = value.get('choices')
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
-        raise RuntimeError('Judge response must contain exactly one choice')
+        raise invalid('Judge response must contain exactly one choice')
     choice = choices[0]
     if choice.get('finish_reason') != 'stop':
-        raise RuntimeError('Judge response did not finish normally; no truncated score is accepted')
+        error = invalid('Judge response did not finish normally; no truncated score is accepted')
+        finish = choice.get('finish_reason')
+        error.receipt['finish_reason'] = finish if finish in ('length', 'content_filter', 'tool_calls', 'function_call') else 'unknown'
+        message = choice.get('message')
+        if isinstance(message, dict) and isinstance(message.get('content'), str):
+            error.receipt['content'] = message['content']
+        if isinstance(value.get('model'), str):
+            error.receipt['model'] = value['model']
+        raise error
     message = choice.get('message')
     if (not isinstance(message, dict) or not isinstance(message.get('content'), str)
             or not message['content'].strip() or message.get('tool_calls') or message.get('function_call')):
-        raise RuntimeError('Judge response lacks final text or requests tool execution')
+        raise invalid('Judge response lacks final text or requests tool execution')
     model = value.get('model')
     if not isinstance(model, str) or not model.strip():
-        raise RuntimeError('Judge response lacks its actual model ID')
-    usage = value.get('usage')
-    if usage is not None:
-        if not isinstance(usage, dict):
-            raise RuntimeError('Invalid Judge usage metadata')
-        selected = {}
-        for name in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
-            if name in usage:
-                if type(usage[name]) is not int or usage[name] < 0:
-                    raise RuntimeError('Invalid Judge token counts')
-                selected[name] = usage[name]
-        usage = selected
+        raise invalid('Judge response lacks its actual model ID')
     # Provider private-reasoning fields, IDs and arbitrary metadata are excluded.
-    return {'content': message['content'], 'model': model, 'usage': usage}
+    return {'content': message['content'], 'model': model, 'finish_reason': 'stop', **accounting}
 
 
-def request_completion(messages, config):
-    """Send one bounded HTTPS chat request and return final text, model and usage.
-
-    Network failures contain only a status/type, never provider error bodies,
-    request headers, endpoint query parameters, or credentials.
-    """
-    config = _configuration(config)
+def wire_body(messages, config):
     payload = {'model': config['model_id'], 'temperature': config['temperature'],
                'max_tokens': config['max_output_tokens'], 'stream': False,
                'messages': _message_payload(messages)}
     body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8')
     if len(body) > config['max_input_bytes']:
         raise ValueError('Judge input exceeds max_input_bytes; request was not truncated or sent')
+    return body
+
+
+def request_completion(messages, config, *, before_send=None):
+    """Send one bounded HTTPS chat request and return final text, model and usage.
+
+    Network failures contain only a status/type, never provider error bodies,
+    request headers, endpoint query parameters, or credentials.
+    """
+    config = _configuration(config)
+    body = wire_body(messages, config)
     key_path = Path(config['key_file'])
     if not key_path.is_absolute():
         key_path = ROOT / key_path
@@ -158,13 +199,27 @@ def request_completion(messages, config):
                                'Content-Type': 'application/json', 'Accept': 'application/json',
                                'User-Agent': 'coding-agent-eval-harness/0.1 Judge/1',
                                'x-opencode-session': 'judge-' + hashlib.sha256(body).hexdigest()}, method='POST')
+    opener = build_opener(NoRedirect())
+    if before_send is not None:
+        before_send()
     try:
-        with build_opener(NoRedirect()).open(request, timeout=config['timeout_seconds']) as handle:
+        with opener.open(request, timeout=config['timeout_seconds']) as handle:
             if handle.status != 200:
                 raise JudgeClientError('unexpected_http_status', status_code=handle.status)
             raw = handle.read(config['max_response_bytes'] + 1)
     except HTTPError as exc:
-        raise JudgeClientError('http_error', status_code=exc.code) from None
+        error = JudgeClientError('http_error', status_code=exc.code)
+        try:
+            raw = exc.read(config['max_response_bytes'] + 1)
+            if len(raw) <= config['max_response_bytes'] and key.encode() not in raw:
+                value = strict_json(raw)
+                if isinstance(value, dict) and isinstance(value.get('usage'), dict):
+                    error.receipt = _accounting(value['usage'])
+        except (OSError, ValueError, RecursionError):
+            pass
+        finally:
+            exc.close()
+        raise error from None
     except (URLError, OSError, TimeoutError):
         raise JudgeClientError('network_error') from None
     if len(raw) > config['max_response_bytes']:

@@ -94,20 +94,21 @@ class JudgeRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); run = self.fixture(root)
             with patch('harness.grading.judge.judge_run.request_completion', side_effect=RuntimeError('SECRET_SENTINEL')):
-                result = self.api.run(run, root / 'failed')
+                result = self.api.run(run, root / 'failed', cache_dir=root / 'cache')
             self.assertEqual(result['status'], 'needs_review')
             self.assertNotIn('SECRET_SENTINEL', ''.join(p.read_text() for p in (root / 'failed').rglob('*') if p.is_file()))
 
     def test_source_changed_during_call_is_not_published(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); run = self.fixture(root)
-            def changed(*args):
+            def changed(*args, before_send):
+                before_send()
                 with (run / 'events.jsonl').open('a') as out:
                     out.write('{}\n')
                 return {'content': json.dumps(reply()), 'model': 'deepseek-v4-pro', 'usage': {}}
             with patch('harness.grading.judge.judge_run.request_completion', side_effect=changed):
                 with self.assertRaisesRegex(ValueError, 'changed'):
-                    self.api.run(run, root / 'bad')
+                    self.api.run(run, root / 'bad', cache_dir=root / 'cache')
             self.assertFalse((root / 'bad').exists())
 
     def test_config_cannot_change_between_loading_and_binding_hash(self):

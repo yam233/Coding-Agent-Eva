@@ -1,5 +1,7 @@
 """Source-bound machine review of an existing run; official grading remains separate."""
 import argparse
+from contextlib import ExitStack
+from uuid import uuid4
 from datetime import datetime
 import hashlib
 import json
@@ -10,9 +12,9 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 from harness.grading.coding_rubric import load_rubric, score_review
-from harness.grading.hard_grade import _dataset_row
-from harness.grading.judge.judge_client import load_config, request_completion
-from harness.grading.judge import judge_prompt
+from harness.grading.hard_grade import _dataset_row, load_hard_grade
+from harness.grading.judge.judge_client import load_config, request_completion, visible_response
+from harness.grading.judge import cache, judge_prompt, policy
 from harness.common.paths import ROOT
 from harness.reporting import render_judge_report as _report
 from harness.grading.score_run import build as analyze_run, digest, dump, object_digest
@@ -20,17 +22,15 @@ from harness.common.swebench_artifacts import agent_input
 
 CONFIG_PATH = ROOT / 'config/judge-v1.json'
 CODE_FILES = ('harness/reporting.py', 'harness/grading/judge/judge_run.py', 'harness/grading/judge/judge_prompt.py', 'harness/grading/judge/judge_client.py',
-              'harness/grading/grade_swebench.py', 'harness/common/swebench_artifacts.py')
+              'harness/grading/judge/cache.py', 'harness/grading/judge/policy.py', 'harness/runtime/usage.py',
+              'harness/runtime/terminal_policy.py', 'harness/grading/grade_swebench.py', 'harness/common/swebench_artifacts.py')
 
 
 def now():
     return datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()
 
 
-def prompt_digest():
-    return object_digest({'prompt_version': judge_prompt.PROMPT_VERSION,
-                          'prompt': judge_prompt.PROMPT_TEXT,
-                          'examples_sha256': digest(judge_prompt.EXAMPLES_PATH)})
+prompt_digest = judge_prompt.prompt_digest
 
 
 def _target(output, run_dir):
@@ -81,7 +81,8 @@ def _grade(run_dir, metadata):
 
 
 
-def _execute(run_dir, output, config_path, *, execute, response_path=None, grade_if_missing=False):
+def _execute(run_dir, output, config_path, *, execute, response_path=None, grade_if_missing=False,
+             admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None):
     run_dir = Path(run_dir).resolve()
     output = _target(output, run_dir)
     config_path = Path(config_path).resolve()
@@ -90,12 +91,27 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
     if digest(config_path) != config_sha:
         raise ValueError('Judge config changed while loading')
     metadata, task, sources = _task(run_dir)
+    mode = 'replay' if response_path is not None else 'live' if execute else 'prepare'
+    condition = policy.condition(config_path)
+    if mode == 'live':
+        if admission is None:
+            admission = policy.Admission([(run_dir, config_path)], purpose=purpose, calibration=calibration)
+        elif type(admission) is not policy.Admission or calibration is not None or purpose != 'candidate':
+            raise ValueError('Specify one shared Judge admission or an operation purpose')
+        admission.check(run_dir, config_path)
+        purpose = admission.purpose
+        if fresh_candidate and purpose != 'candidate':
+            raise ValueError('Only selected candidate trials can request a fresh result')
+        cache_dir = Path(cache_dir or cache.DEFAULT_DIR).resolve()
+        if any(cache_dir.is_relative_to(p) for p in (run_dir, output, (ROOT / 'data').resolve())):
+            raise ValueError('Judge cache overlaps protected inputs or output')
+    elif fresh_candidate or admission is not None or calibration is not None or purpose != 'candidate':
+        raise ValueError('Paid operation options require live mode')
     if grade_if_missing:
         _grade(run_dir, metadata)
     sources[str(config_path)] = config_sha
-    for path in [judge_prompt.EXAMPLES_PATH, *(ROOT / p for p in CODE_FILES)]:
+    for path in [policy.POLICY_PATH, judge_prompt.EXAMPLES_PATH, *(ROOT / p for p in CODE_FILES)]:
         sources[str(path)] = digest(path)
-    mode = 'replay' if response_path is not None else 'live' if execute else 'prepare'
     response_bytes = None
     if response_path is not None:
         response_path = Path(response_path).resolve()
@@ -105,6 +121,23 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
     staging = Path(tempfile.mkdtemp(prefix='.judge-', dir=output.parent))
     failure, request, response, review = None, None, None, None
     stage = 'prepare'
+    key, wire_hash, origin, attempt_id = None, None, None, None
+    stack = ExitStack()
+
+    def check_evidence():
+        _check(sources)
+        # An official report can appear after preparation. Files absent from the
+        # original hash inventory require an explicit re-read of the verdict.
+        if load_hard_grade(run_dir, metadata) != evidence['sources']['hard']:
+            raise ValueError('Official hard evidence changed during Judge analysis')
+
+    def before_send():
+        nonlocal attempt_id, stage
+        check_evidence()
+        admission.consume(run_dir, config_path, key)
+        attempt_id = uuid4().hex
+        stage = 'model_request'
+
     try:
         analyze_run(run_dir, staging / 'analysis')
         analysis_manifest = json.loads((staging / 'analysis/manifest.json').read_text())
@@ -127,23 +160,44 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         dump(staging / 'evidence.json', evidence)
         (staging / 'events.jsonl').write_bytes(events_bytes)
         try:
+            stage = 'terminal_evidence'
+            terminal, sidecars = judge_prompt.terminal_evidence(run_dir, metadata, events, sources)
+            stage = 'prepare'
             request = judge_prompt.build_request(task['problem_statement'], events, evidence['identity'],
                 evidence['sources']['hard'], rubric, run_evidence=evidence['sources']['run'],
-                max_input_bytes=config['max_input_bytes'])
+                max_input_bytes=config['max_input_bytes'], terminal=terminal)
             dump(staging / 'request.json', request)
+            key, wire_hash = cache.request_fingerprints(request, config, condition, task, evidence, sidecars)
             if execute:
-                stage = 'response_import' if mode == 'replay' else 'model_request'
+                stage = 'response_import' if mode == 'replay' else 'cache_lookup'
+                entry_path = None
                 if response_bytes is not None:
                     imported = json.loads(response_bytes)
                     response = imported if isinstance(imported, dict) and 'content' in imported else {
                         'content': json.dumps(imported, ensure_ascii=False),
                         'model': config['model_id'], 'usage': None}
                 else:
-                    response = request_completion(request['messages'], config)
+                    entry_path = stack.enter_context(cache.locked(cache_dir, key))
+                    admission.check(run_dir, config_path, key)
+                    check_evidence()
+                    entry = None if fresh_candidate else cache.read(entry_path, key)
+                    if entry is not None:
+                        mode, origin, response = 'cache_reused', entry['origin'], entry['response']
+                    else:
+                        stage = 'before_transport'
+                        response = request_completion(request['messages'], config, before_send=before_send)
+                        if attempt_id is None:
+                            raise RuntimeError('Missing paid transport admission')
                 stage = 'response_validation'
-                # Discard any provider fields other than visible answer and usage.
-                response = {k: response.get(k) for k in ('content', 'model', 'usage')}
+                response = visible_response(response)
+                if mode == 'live':
+                    origin = {'mode': 'live', 'purpose': purpose, 'cache_key': key, 'attempt_id': attempt_id,
+                              'source_run_dir': str(run_dir), 'result_dir': str(_result_location or output),
+                              'input_sha256': request['input_sha256'], 'timestamp': now(), 'response_sha256': object_digest(response),
+                              'parser_sha256': sources[str(ROOT / 'harness/grading/judge/judge_prompt.py')]}
                 dump(staging / 'response.json', response)
+                if response['finish_reason'] != 'stop' and not (mode == 'replay' and response['finish_reason'] is None):
+                    raise ValueError('Incomplete Judge response')
                 review = judge_prompt.parse_response(response['content'], identity=evidence['identity'],
                     hard=evidence['sources']['hard'], trace=evidence['trace'], rubric=rubric,
                     sources=evidence['sources'], model_id=config['model_id'], reviewed_at=now(),
@@ -157,18 +211,25 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
             # Never serialize arbitrary exception text: providers may echo credentials/body.
             failure = {'stage': stage, 'type': type(exc).__name__, 'scores_imputed': False}
-            for field in ('status_code', 'reason'):
-                value = getattr(exc, field, None)
-                if field == 'status_code' and type(value) is int:
-                    failure[field] = value
+            if type(getattr(exc, 'status_code', None)) is int:
+                failure['status_code'] = exc.status_code
+            failed_receipt = getattr(exc, 'receipt', None)
+            if attempt_id and failed_receipt:
+                dump(staging / 'response.json', failed_receipt)
             dump(staging / 'failure.json', failure)
         status = 'request_prepared' if not execute else 'scored_candidate'
         if failure or (request and request['projection']['needs_review']) or (review and (review['trace_assessment']['complete_for_scoring'] is not True
                                  or any(d['status'] == 'insufficient_evidence' for d in review['dimensions'].values()))):
             status = 'needs_review'
+        receipt = {'version': 'judge-execution-receipt-v1', 'mode': mode,
+                   'purpose': purpose if admission else mode, 'transport_attempted': attempt_id is not None,
+                   'attempt_id': attempt_id, 'cache_key': key, 'origin': origin}
+        dump(staging / 'receipt.json', receipt)
         dump(staging / 'score.json', score)
         manifest = {'judge_version': 'coding-judge-v1', 'stage': 'judge_result' if execute else 'judge_request',
-                    'status': status, 'mode': mode, 'created_at': now(), 'timezone': 'Asia/Shanghai',
+                    'status': status, 'mode': mode, 'purpose': receipt['purpose'], 'cache_key': key,
+                    'policy_sha256': condition['policy_sha256'], 'condition': condition, 'wire_sha256': wire_hash,
+                    'created_at': now(), 'timezone': 'Asia/Shanghai',
                     'identity': evidence['identity'], 'source_run_dir': str(run_dir),
                     'judge_config_path': str(config_path), 'judge_config_sha256': sources[str(config_path)],
                     'prompt_version': judge_prompt.PROMPT_VERSION, 'prompt_sha256': prompt_digest(),
@@ -181,12 +242,15 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         manifest['files_sha256'] = {p.relative_to(staging).as_posix(): digest(p)
                                     for p in sorted(staging.rglob('*')) if p.is_file()}
         dump(staging / 'manifest.json', manifest)
-        _check(sources)
+        check_evidence()
         if output.exists():
             raise FileExistsError('Output appeared during Judge analysis')
+        if status == 'scored_candidate' and mode == 'live':
+            cache.publish(entry_path, key, response, origin)
         staging.rename(output)
         return manifest
     finally:
+        stack.close()
         if staging.exists():
             shutil.rmtree(staging)
 
@@ -195,9 +259,11 @@ def prepare(run_dir, output, config_path=CONFIG_PATH):
     return _execute(run_dir, output, config_path, execute=False)
 
 
-def run(run_dir, output, config_path=CONFIG_PATH, response_path=None, grade_if_missing=False):
+def run(run_dir, output, config_path=CONFIG_PATH, response_path=None, grade_if_missing=False, *,
+        admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None):
     return _execute(run_dir, output, config_path, execute=True, response_path=response_path,
-                    grade_if_missing=grade_if_missing)
+                    grade_if_missing=grade_if_missing, admission=admission, purpose=purpose,
+                    calibration=calibration, cache_dir=cache_dir, fresh_candidate=fresh_candidate, _result_location=_result_location)
 
 
 def main():
@@ -208,11 +274,13 @@ def main():
     parser.add_argument('--config', default=CONFIG_PATH, type=Path)
     parser.add_argument('--response', type=Path, help='Offline replay only; never establishes model calibration')
     parser.add_argument('--grade-if-missing', action='store_true')
+    policy.cli_arguments(parser)
     args = parser.parse_args()
-    if args.command == 'prepare' and (args.response or args.grade_if_missing):
+    if args.command == 'prepare' and (args.response or args.grade_if_missing or args.fresh_candidate or args.calibration or args.purpose != 'candidate'):
         parser.error('prepare cannot grade or import a model response')
     result = (prepare(args.run_dir, args.output, args.config) if args.command == 'prepare' else
-              run(args.run_dir, args.output, args.config, args.response, args.grade_if_missing))
+              run(args.run_dir, args.output, args.config, args.response, args.grade_if_missing,
+                  purpose=args.purpose, calibration=args.calibration, cache_dir=args.cache_dir, fresh_candidate=args.fresh_candidate))
     print(json.dumps({k: result[k] for k in ('status', 'mode', 'model_id', 'calibrated')}, ensure_ascii=False))
     return 1 if result['status'] == 'needs_review' else 0
 

@@ -10,6 +10,9 @@ import re
 
 from harness.grading.coding_rubric import DIMENSIONS, score_review
 from harness.common.paths import ROOT
+from harness.grading.score_run import digest, object_digest
+from harness.runtime.usage import fingerprint
+from harness.runtime.terminal_policy import validate_terminal_policy, wire_views
 from harness.common.trace_evidence import KNOWN_KINDS, analyze_trace
 
 PROMPT_VERSION = 'coding-judge-prompt-v1'
@@ -65,6 +68,89 @@ _INTERRUPTED_STATES = {'failed', 'error', 'interrupted', 'cancelled', 'canceled'
 _INTERRUPTED_REASONS = _INTERRUPTED_STATES | {'maxiterationsreached', 'timeouterror',
     'cancellederror', 'keyboardinterrupt', 'budget_exhausted', 'max_iterations_reached',
     'llmcontextwindowexceedederror', 'llmoutoftokenserror'}
+
+
+PROJECTION_VERSION = 'observable-v1-terminal-wire-content-v1'
+
+
+def prompt_digest():
+    return object_digest({'prompt_version': PROMPT_VERSION, 'prompt': PROMPT_TEXT,
+                          'examples_sha256': digest(EXAMPLES_PATH)})
+
+
+def terminal_evidence(folder, metadata, events, sources):
+    policy = metadata.get('config', {}).get('terminal_policy')
+    if policy is None:
+        return None, {}
+    validate_terminal_policy(policy)
+    issues, hashes = [], {}
+
+    def bound(name, wanted):
+        path = folder / name
+        if not path.resolve().is_relative_to(folder) or path.is_symlink():
+            raise ValueError('Unsafe terminal evidence path')
+        raw = path.read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if wanted != actual:
+            raise ValueError('Terminal evidence checksum mismatch')
+        sources[str(path)] = hashes[name] = actual
+        return raw
+
+    source = json.loads(bound('terminal-source.json', metadata.get('terminal_source_sha256')))
+    if source.get('version') != policy['version']:
+        raise ValueError('Unsupported terminal source')
+    if source.get('complete') is not True or source.get('omissions') != [] or metadata.get('terminal_evidence_errors'):
+        issues.append('incomplete_terminal_source')
+    panes = {}
+    for pane in source['panes']:
+        name = pane['pane']
+        if not re.fullmatch(r'pane-[0-9]{4}', name) or name in panes:
+            raise ValueError('Invalid terminal pane identity')
+        path = 'terminal-source/' + name + '.pty'
+        if pane['path'] != path:
+            raise ValueError('Invalid terminal pane path')
+        raw = bound(path, pane['sha256'])
+        if len(raw) != pane['stored_bytes'] or pane.get('omitted_bytes') != 0 or pane.get('source_complete') is not True:
+            issues.append('incomplete_terminal_pane:' + name)
+        panes[name] = {'pane': name, 'path': path, 'sha256': hashes[path], 'stored_bytes': len(raw),
+                       'omitted_bytes': pane.get('omitted_bytes'), 'source_complete': pane.get('source_complete')}
+    actions = [(e.get('id'), e.get('tool_call_id')) for e in events
+               if e.get('kind') == 'ActionEvent' and e.get('tool_name') == 'terminal']
+    observations = [(e.get('action_id'), e.get('tool_call_id')) for e in events
+                    if e.get('kind') == 'ObservationEvent' and e.get('tool_name') == 'terminal']
+    joins = [(a['action_id'], a['tool_call_id']) for a in source['actions'] if a['pane'] in panes]
+    if (sorted(actions) != sorted(observations) or sorted(actions) != sorted(joins)
+            or len(joins) != len(source['actions']) or len({call for _, call in actions}) != len(actions)):
+        issues.append('unmatched_terminal_action_or_observation')
+    views = []
+    if 'terminal_views_sha256' in metadata or (folder / 'terminal-views.jsonl').exists():
+        raw = bound('terminal-views.jsonl', metadata.get('terminal_views_sha256'))
+        for line in raw.splitlines():
+            view = json.loads(line)
+            call, content = view['tool_call_id'], view['content']
+            if (view.get('version') != 'terminal-wire-content-v1' or view.get('scope') != 'admitted_outbound_request'
+                    or not isinstance(call, str) or not isinstance(view.get('attempt_id'), str)
+                    or type(view.get('content_redacted')) is not bool
+                    or not re.fullmatch('[0-9a-f]{64}', view['content_sha256_before_redaction'])):
+                raise ValueError('Invalid terminal admission record')
+            wire_views([{'role': 'assistant', 'tool_calls': [{'id': call, 'function': {'name': 'terminal'}}]},
+                        {'role': 'tool', 'tool_call_id': call, 'content': content}], policy['view_max_utf8_bytes'])
+            if not view['content_redacted'] and fingerprint(content) != view['content_sha256_before_redaction']:
+                raise ValueError('Terminal content checksum mismatch')
+            text_parts = [content] if isinstance(content, str) else [p['text'] for p in content]
+            if any(marker in text.lower() for text in text_parts for marker in
+                   ('[terminal view: omitted', '<response clipped>', '[output truncated]')):
+                issues.append('clipped_terminal_view:' + call)
+            if view['content_redacted']:
+                issues.append('redacted_terminal_view:' + call)
+            views.append({key: view[key] for key in ('tool_call_id', 'scope', 'attempt_id', 'content',
+                                                      'content_redacted', 'content_sha256_before_redaction')})
+    if sorted(v['tool_call_id'] for v in views) != sorted(call for _, call in actions):
+        issues.append('missing_unmatched_or_multiple_terminal_views')
+    return {'issues': issues, 'admitted_views': views, 'panes': list(panes.values()),
+            'actions': [{k: a[k] for k in ('pane', 'action_id', 'tool_call_id')} for a in source['actions']],
+            'source_scope': 'merged PTY per pane; pane association only',
+            'view_scope': 'admitted outbound tool content; delivery unconfirmed'}, hashes
 
 
 def _json(value):
@@ -129,16 +215,26 @@ def _output_gaps(event):
     return []
 
 
-def _project(events):
+def _project(events, terminal=None):
     trace = analyze_trace(events)
     omissions, projected = [], []
     issues = list(trace['integrity']['issues'])
+    if terminal:
+        issues.extend(terminal['issues'])
     for n, event in enumerate(events):
         kind = event.get('kind')
         path = f'/events/{n}'
         visible = {key: deepcopy(event[key]) for key in _META if key in event}
         fields = _FIELDS.get(kind, ())
-        issues.extend(_output_gaps(event))
+        bounded_observation = (terminal is not None and kind == 'ObservationEvent'
+                               and event.get('tool_name') == 'terminal')
+        if bounded_observation:
+            # Retain the native event kind to reproduce structural integrity. Its payload
+            # was rendered by the SDK before transport and is not a model-visible view.
+            visible['observation'] = {'kind': 'TerminalObservation'}
+            fields = tuple(key for key in fields if key != 'observation')
+        else:
+            issues.extend(_output_gaps(event))
         if event.get('extended_content'):
             issues.append(f'unprojected_extended_content:{event.get("id")}')
         if kind == 'MessageEvent':
@@ -173,7 +269,7 @@ def _project(events):
         projected.append(visible)
     return {'events': projected, 'source_event_count': len(events), 'projected_event_count': len(projected),
             'needs_review': bool(issues), 'issues': list(dict.fromkeys(issues)),
-            'note': 'Ordered observable projection, not raw native events. Exclusions are recorded, never silently truncated.'}, omissions
+            'note': 'Ordered observable projection, not raw native events. Exclusions are recorded, never silently truncated.'}, sorted(omissions, key=lambda row: (row['path'], row['reason']))
 
 
 def _keys(value, expected, label):
@@ -251,7 +347,7 @@ def _projection_gap(projection, trace):
     if (observed != expected or projection.get('source_event_count') != len(events)
             or projection.get('projected_event_count') != len(events)):
         raise ValueError('Projection event identities/order differ from the trace evidence')
-    replay, _ = _project(events)
+    replay, _ = _project(events, projection.get('terminal_evidence'))
     if replay['needs_review'] and not projection['needs_review']:
         raise ValueError('Projection concealed observable evidence gaps')
     return projection['needs_review'] or replay['needs_review']
@@ -340,13 +436,13 @@ def _examples(rubric):
     return payload['examples']
 
 
-def build_request(issue, events, identity, hard, rubric, *, run_evidence, max_input_bytes=240000):
+def build_request(issue, events, identity, hard, rubric, *, run_evidence, max_input_bytes=240000, terminal=None):
     """Build complete observable messages; overflow fails instead of truncating."""
     if not _text(issue) or not isinstance(identity, dict) or not isinstance(run_evidence, dict):
         raise ValueError('Judge input requires issue text, run identity and run evidence')
     if type(max_input_bytes) is not int or max_input_bytes <= 0:
         raise ValueError('Judge context byte limit must be positive')
-    projection, omissions = _project(events)
+    projection, omissions = _project(events, terminal)
     examples = _examples(rubric)
     messages = [{'role': 'system', 'content': PROMPT_TEXT + '\nRubric:\n' + _json(rubric)}]
     for example in examples:
@@ -360,6 +456,9 @@ def build_request(issue, events, identity, hard, rubric, *, run_evidence, max_in
     data = {'task': {'instance_id': identity.get('instance_id'), 'problem_statement': issue},
             'events': projection['events'], 'trace_gaps': projection['issues'],
             'sources': _sources(run_evidence, hard)}
+    if terminal is not None:
+        data['terminal_evidence'] = terminal
+        projection['terminal_evidence'] = terminal
     messages.append({'role': 'user', 'content': _json(data)})
     encoded = _json(messages).encode('utf-8')
     if len(encoded) > max_input_bytes:
