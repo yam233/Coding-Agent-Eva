@@ -22,6 +22,7 @@ from harness.grading.hard_grade import load_hard_grade
 from harness.common.paths import ROOT
 from harness.datasets.prepare_gold import OUTPUT, read_candidates
 from harness.runtime import prepare_images
+from harness.runtime.terminal_policy import validate_terminal_policy
 from harness.runtime.usage import validate_budget
 
 DEFAULT_POLICY = ROOT / 'config/execution-budget-v1.json'
@@ -150,7 +151,8 @@ def load_execution_policy(path):
     if five_minutes:
         fields.add('apt_mirror')
     if bounded:
-        fields.add('resource_budget')
+        fields.update(('resource_budget', 'terminal_policy'))
+        validate_terminal_policy(value.get('terminal_policy'))
         validate_budget(value.get('resource_budget'))
     if (set(value) != fields
             or value.get('version') not in ('gold30-execution-policy-v1', 'gold30-execution-policy-v2', 'execution-budget-v1')):
@@ -172,7 +174,8 @@ def load_execution_policy(path):
 
 def apply_execution_policy(cfg, policy):
     if policy['version'] == 'execution-budget-v1':
-        cfg = dict(cfg, execution_policy_version=policy['version'], resource_budget=policy['resource_budget'])
+        cfg = dict(cfg, execution_policy_version=policy['version'], resource_budget=policy['resource_budget'],
+                   terminal_policy=policy['terminal_policy'])
     return dict(cfg, model_transport='host-relay-v1', model_proxy_url=policy['proxy_url'],
                 request_max_attempts=policy['model_request_max_attempts'],
                 request_total_timeout_seconds=policy['model_request_budget_seconds'],
@@ -375,8 +378,11 @@ def _build(registry_path, output, model='flash', limit=None, agent_environment=N
             source = ROOT / 'harness/runtime' / name
             baseline['source_files_sha256'][str(source)] = digest(source)
         if 'resource_budget' in policy:
-            source = ROOT / 'harness/runtime/usage.py'
-            baseline['source_files_sha256'][str(source)] = digest(source)
+            files = [ROOT / 'harness/runtime' / name for name in
+                     ('usage.py', 'terminal_policy.py', 'terminal_network.py', 'terminal_evidence.py')]
+            files.extend(sorted((ROOT / 'docker/swebench-agent/hooks').glob('*.py')))
+            for source in files:
+                baseline['source_files_sha256'][str(source)] = digest(source)
         for name in ('harness/common/paths.py', 'harness/common/swebench_artifacts.py',
                      'harness/common/trace_evidence.py', 'harness/datasets/prepare_gold.py'):
             baseline['source_files_sha256'][str(ROOT / name)] = digest(ROOT / name)

@@ -23,6 +23,9 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
+from harness.runtime.terminal_evidence import HOOKS, archive_source, check_ready, source_manifest
+from harness.runtime.terminal_network import isolated_workspace
+from harness.runtime.terminal_policy import validate_terminal_policy
 from harness.runtime.usage import fingerprint, validate_budget
 from harness.runtime.openhands_config import ROOT, read_api_key, select_model
 from harness.runtime.prepare_images import prepared_agent_id, task_image_recipe, verify_recipe_agent
@@ -95,9 +98,10 @@ def load_task(config_path, output, expected_sha256=None):
     if type(cfg.get('temperature', 0)) not in (int, float) or cfg.get('temperature', 0) != 0:
         raise ValueError('This experiment explicitly fixes temperature to zero')
     cfg['temperature'] = 0
-    if 'execution_policy_version' in cfg or 'resource_budget' in cfg:
+    if 'execution_policy_version' in cfg or 'resource_budget' in cfg or 'terminal_policy' in cfg:
         if cfg.get('execution_policy_version') != 'execution-budget-v1' or cfg.get('model_transport') != 'host-relay-v1':
             raise ValueError('Resource budget requires the versioned host relay policy')
+        validate_terminal_policy(cfg.get('terminal_policy'))
         validate_budget(cfg.get('resource_budget'))
         if (cfg['max_output_tokens'] != cfg['resource_budget']['max_output_tokens']
                 or cfg['max_iterations'] > 60 or cfg['agent_timeout_seconds'] > 300):
@@ -121,6 +125,8 @@ def load_task(config_path, output, expected_sha256=None):
     for name, wanted in manifest['files_sha256'].items():
         sources[str(OUTPUT / name)] = wanted
     recipe = task_image_recipe(cfg)
+    if cfg.get('terminal_policy') and recipe is None:
+        raise ValueError('A bounded terminal policy requires a prepared Agent image recipe')
     if recipe is not None:
         prepared_path = config_path.with_name('images.json')
         if not prepared_path.is_file():
@@ -232,6 +238,10 @@ def archive_outputs(container_id, events, output, secret_values, timeout_seconds
 def finish_conversation(conversation, container_id, events, output, secret_values, report):
     """Do not delay interruption cleanup with optional output-copy operations."""
     if report.get('deadline_stop'):
+        if report.get('config', {}).get('terminal_policy'):
+            value = source_manifest()
+            value['omissions'] = ['deadline_stopped_container_before_source_export']
+            atomic_dump(output / 'terminal-source.json', value)
         dump(output / 'tool-output-archive.json', {'status': 'skipped', 'files': [],
             'reason': 'Deadline stopped the container; no post-deadline workspace reads or SDK close'})
         return
@@ -239,6 +249,17 @@ def finish_conversation(conversation, container_id, events, output, secret_value
         report.get('partial_patch') is True and can_export_partial(
             report.get('termination_reason'), report.get('execution_status'), events))
     try:
+        if report.get('config', {}).get('terminal_policy'):
+            source = archive_source(container_id, output, secret_values, stopped)
+            indexed = {(a['action_id'],a['tool_call_id']) for a in source['actions']}
+            for e in events:
+                if e.get('kind') == 'ActionEvent' and e.get('tool_name') == 'terminal':
+                    pair = (e.get('id'), e.get('tool_call_id'))
+                    if pair not in indexed:
+                        source['complete'] = False
+                        source['omissions'].append({'action_id':pair[0], 'tool_call_id':pair[1],
+                                                   'reason':'no_pty_execution_or_missing_capture'})
+            atomic_dump(output / 'terminal-source.json', redact(source, secret_values))
         if report.get('model_transport') and report.get('status') != 'patch_exported':
             from harness.runtime.failure_evidence import capture_failure
             safe = report.get('execution_status') in ('error', 'finished')
@@ -308,8 +329,9 @@ def stop_deadline_execution(relay, workspace, conversation, container_id, output
         # SDK 1.64.1 DockerWorkspace.cleanup uses docker stop with no timeout.
         # This run owns cleanup now, even if the daemon failed to confirm it.
         # Keep the exact ID in run.json; unverified cleanup stops the whole batch.
-        workspace._container_id = None
-        workspace._stop_logs.set()
+        if hasattr(workspace, '_stop_logs'):
+            workspace._container_id = None
+            workspace._stop_logs.set()
         conversation._cleanup_initiated = True
         conversation._cleanup_complete = True
         try:
@@ -425,6 +447,14 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
                  (ROOT / 'docker/swebench-agent/Dockerfile', 'docker/swebench-agent/Dockerfile')]
     if 'resource_budget' in cfg:
         snapshots.append((ROOT / 'harness/runtime/usage.py', 'harness/runtime/usage.py'))
+    if cfg.get('terminal_policy'):
+        for name in ('terminal_policy.py', 'terminal_network.py', 'terminal_evidence.py'):
+            snapshots.append((ROOT / 'harness/runtime' / name, 'harness/runtime/' + name))
+        for path in sorted(HOOKS.glob('*.py')):
+            snapshots.append((path, path.relative_to(ROOT).as_posix()))
+        manifest = source_manifest()
+        manifest['omissions'] = ['source_export_pending_or_interrupted']
+        atomic_dump(output / 'terminal-source.json', manifest)
     if cfg.get('agent_build_recipe'):
         snapshots.extend([(config_path.with_name('images.json'), 'config/images.json'),
                           (ROOT / 'harness/runtime/prepare_images.py', 'harness/runtime/prepare_images.py')])
@@ -535,7 +565,8 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
             relay = ModelRelay(oh['base_url'], key, model, output,
                                proxy_url=cfg.get('model_proxy_url'),
                                request_budget_seconds=cfg['request_total_timeout_seconds'],
-                               max_attempts=cfg['request_max_attempts'], resource_budget=cfg.get('resource_budget'))
+                               max_attempts=cfg['request_max_attempts'], resource_budget=cfg.get('resource_budget'),
+                               terminal_policy=cfg.get('terminal_policy'), secret_values=secret_values)
             relay.__enter__()
             relay_started = True
             llm_key, llm_base_url = relay.token, relay.base_url
@@ -555,10 +586,20 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
         if relay_started:
             # No credentials/model request; fail before spending container startup time.
             report['model_transport']['connection_probe'] = relay.probe_connection(timeout_seconds=8)
-        with DockerWorkspace(server_image=image['Id'], platform=cfg['platform'], working_dir='/testbed',
+        if cfg.get('terminal_policy'):
+            manager = isolated_workspace(image['Id'], relay.base_url, cfg['terminal_policy'], report)
+        else:
+            manager = DockerWorkspace(server_image=image['Id'], platform=cfg['platform'], working_dir='/testbed',
                 volumes=[], forward_env=['OH_SESSION_API_KEYS_0', 'LITELLM_LOCAL_MODEL_COST_MAP'],
-                detach_logs=False, health_check_timeout=60 if relay_started else 300) as workspace:
-            container_id = workspace._container_id
+                detach_logs=False, health_check_timeout=60 if relay_started else 300)
+        with manager as workspace:
+            if cfg.get('terminal_policy'):
+                container_id = report['container_id']
+                llm_base_url = report['terminal_network']['agent_base_url']
+                report['model_transport']['agent_base_url'] = llm_base_url
+                report['terminal_preflight'] = check_ready(container_id, cfg['terminal_policy'])
+            else:
+                container_id = workspace._container_id
             report['container_id'] = container_id
             enter_phase('preflight')
             checkpoint('container_ready')
@@ -646,6 +687,11 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
             except Exception as exc:
                 report['status'] = 'failed'
                 report['relay_shutdown_error'] = type(exc).__name__
+        if cfg.get('terminal_policy'):
+            report['terminal_source_sha256'] = sha((output / 'terminal-source.json').read_bytes())
+            views = output / 'terminal-views.jsonl'
+            if views.is_file():
+                report['terminal_views_sha256'] = sha(views.read_bytes())
         if container_id and not report.get('deadline_stop'):
             try:
                 ensure_container_removed(container_id)

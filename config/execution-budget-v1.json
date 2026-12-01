@@ -16,5 +16,13 @@
     "estimator": "utf8-framed-v1",
     "max_total_tokens": 1000000,
     "max_output_tokens": 4096
+  },
+  "terminal_policy": {
+    "version": "terminal-pty-v1",
+    "network": "internal-fixed-relay-v1",
+    "view_max_utf8_bytes": 4096,
+    "source_max_panes": 32,
+    "source_bytes_per_pane": 524288,
+    "source_max_actions": 1024
   }
 }

@@ -22,6 +22,8 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
+from harness.common.swebench_artifacts import redact
+from harness.runtime.terminal_policy import validate_terminal_policy, wire_views
 from harness.runtime.usage import BudgetExhausted, BudgetLedger, estimate_request, strict_json
 
 
@@ -64,7 +66,7 @@ class ModelRelay:
     RETRY_STATUSES = frozenset((429, 502, 503, 504))
 
     def __init__(self, upstream_base_url, api_key, model_id, output, proxy_url=None,
-                 request_budget_seconds=115, max_attempts=3, resource_budget=None):
+                 request_budget_seconds=115, max_attempts=3, resource_budget=None, terminal_policy=None, secret_values=()):
         parsed = urlsplit(upstream_base_url)
         production = upstream_base_url.rstrip('/') == 'https://opencode.ai/inference/go/openai/v1'
         local_test = parsed.scheme == 'http' and parsed.hostname in ('127.0.0.1', 'localhost', '::1')
@@ -89,7 +91,14 @@ class ModelRelay:
         self.budget, self.max_attempts = float(request_budget_seconds), max_attempts
         self.ledger = (BudgetLedger(resource_budget, model=model_id, output=self._output)
                        if resource_budget is not None else None)
+        if terminal_policy is not None:
+            validate_terminal_policy(terminal_policy)
+            if self.ledger is None:
+                raise ValueError('Bounded terminal views require the resource ledger')
+        self.terminal_policy = terminal_policy
+        self._view_hashes = set()
         self.token = secrets.token_urlsafe(32)
+        self._view_secrets = [api_key, self.token, *secret_values]
         self.base_url = None
         self._lock = threading.Lock()
         self._counts = {'requests': 0, 'attempts': 0, 'succeeded': 0, 'failed': 0, 'rejected': 0}
@@ -134,15 +143,29 @@ class ModelRelay:
         return 403, json.dumps({'error': {'code': 'budget_exhausted', 'diagnostic_id': diagnostic_id,
                                           'message': 'Run resource budget exhausted'}}).encode()
 
+    def _save_terminal_views(self, views, attempt_id):
+        for ident, view in views:
+            digest = hashlib.sha256(view.encode()).hexdigest()
+            if (ident, digest) in self._view_hashes:
+                continue
+            record = {'tool_call_id': ident, 'attempt_id': attempt_id, 'scope': 'admitted_outbound_request',
+                      'utf8_bytes': len(view.encode()), 'sha256_before_redaction': digest, 'text': view}
+            with (self._output / 'terminal-views.jsonl').open('a', encoding='utf-8') as log:
+                log.write(json.dumps(redact(record, self._view_secrets)) + '\n')
+            self._view_hashes.add((ident, digest))
+
     async def _forward(self, body, headers, diagnostic_id):
         import httpx
 
         retry_errors = (httpx.ConnectError, httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError)
         started = time.monotonic()
+        views = []
         if self.ledger is not None:
             try:
+                if self.terminal_policy:
+                    views = wire_views(strict_json(body)['messages'], self.terminal_policy['view_max_utf8_bytes'])
                 input_bound, output_cap = estimate_request(body, self.ledger.config['max_output_tokens'])
-            except (ValueError, RecursionError):
+            except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
                 self._record('unsupported_budget_request', diagnostic_id=diagnostic_id)
                 return self._error(400, diagnostic_id)
         for attempt in range(1, self.max_attempts + 1):
@@ -159,6 +182,8 @@ class ModelRelay:
                     return self._budget_failure(diagnostic_id)
                 unsettled = True
             try:
+                if views and attempt == 1:
+                    self._save_terminal_views(views, attempt_id)
                 remaining = max(0.001, self.budget - (before - started))
                 timeout = httpx.Timeout(remaining, connect=min(10.0, remaining))
                 async with self._client.stream('POST', self.upstream, content=body, headers=headers, timeout=timeout) as response:

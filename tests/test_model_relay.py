@@ -232,6 +232,48 @@ class ModelRelayTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(json.loads((self.root/'usage-summary.json').read_text())['accounted_tokens'], 13)
 
+    @unittest.skipUnless(importlib.util.find_spec('openhands'), 'requires the pinned SDK')
+    def test_conversation_owned_cache_key_reaches_loopback_provider(self):
+        from openhands.sdk import Agent, Conversation, LLM
+        from openhands.sdk.workspace import LocalWorkspace
+        self.response = json.dumps({'id':'fixture','model':'deepseek-v4.1-flash','object':'chat.completion',
+            'choices':[{'index':0,'finish_reason':'stop','message':{'role':'assistant','content':'done'}}],
+            'usage':{'prompt_tokens':12,'completion_tokens':1,'total_tokens':13}}).encode()
+        with self.budget_relay(100000) as relay:
+            llm = LLM(model='openai/deepseek-v4.1-flash', api_key=relay.token, temperature=0,
+                base_url=relay.base_url.replace('host.docker.internal','127.0.0.1'),
+                max_output_tokens=4096, timeout=2, num_retries=0)
+            conversation = Conversation(agent=Agent(llm=llm,tools=[]),
+                workspace=LocalWorkspace(working_dir=str(self.root)), persistence_dir=str(self.root/'sdk'),
+                visualizer=None,max_iteration_per_run=2)
+            try:
+                conversation.send_message('Return done.')
+                conversation.run()
+                self.assertEqual(conversation.state.execution_status.value, 'finished')
+                self.assertEqual(json.loads(self.requests[0]['body'])['prompt_cache_key'],str(conversation.id))
+            finally:
+                conversation.close()
+
+    def test_terminal_wire_limit_precedes_reservation_and_archives_one_redacted_view(self):
+        from harness.runtime.terminal_policy import POLICY
+        budget = {'version':'agent-budget-v1','estimator':'utf8-framed-v1',
+                  'max_total_tokens':100000,'max_output_tokens':4096}
+        history = [{'role':'assistant','tool_calls':[{'id':'call-1','function':{'name':'terminal'}}]},
+                   {'role':'tool','tool_call_id':'call-1','content':'long'*2048}]
+        body = {'model':'deepseek-v4.1-flash','temperature':0,'max_tokens':4096,'messages':history}
+        with self.relay(resource_budget=budget, terminal_policy=POLICY) as relay:
+            self.assertEqual(self.call(relay,json.dumps(body).encode())[0],400)
+            self.assertFalse(self.requests)
+            history[-1]['content'] = 'UPSTREAM_SECRET in view'
+            for _ in range(2):
+                self.assertEqual(self.call(relay,json.dumps(body).encode())[0],200)
+        records = [json.loads(row) for row in (self.root/'terminal-views.jsonl').read_text().splitlines()]
+        self.assertEqual(len(records),1)
+        self.assertEqual(records[0]['text'],'<REDACTED> in view')
+        self.assertEqual(records[0]['tool_call_id'],'call-1')
+        self.assertEqual(json.loads(self.requests[0]['body'])['messages'],history)
+        self.assertEqual(json.loads((self.root/'usage-summary.json').read_text())['attempts'],2)
+
     def test_sequential_model_requests_reuse_one_upstream_tcp_connection(self):
         with self.relay(request_budget_seconds=2) as relay:
             self.assertEqual(self.call(relay)[0], 200)

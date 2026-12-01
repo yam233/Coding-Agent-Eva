@@ -122,7 +122,11 @@ def estimate_request(body, output_limit):
     fields = {'model', 'temperature', 'stream', 'messages', 'tools', 'tool_choice',
               'parallel_tool_calls', 'max_tokens', 'max_completion_tokens', 'n', 'top_p',
               'stop', 'presence_penalty', 'frequency_penalty', 'seed', 'reasoning_effort',
-              'stream_options', 'response_format', 'user'}
+              'stream_options', 'response_format', 'user', 'prompt_cache_key'}
+    if 'prompt_cache_key' in payload:
+        key = payload['prompt_cache_key']
+        if not isinstance(key, str) or not 0 < len(key.encode()) <= 256:
+            raise ValueError('Invalid bounded prompt cache key')
     if set(payload) - fields or type(payload.get('n', 1)) is not int or payload.get('n', 1) != 1:
         raise ValueError('Unsupported bounded request parameters')
     caps = [payload[k] for k in ('max_tokens', 'max_completion_tokens') if k in payload]

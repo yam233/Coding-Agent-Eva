@@ -22,6 +22,7 @@ RUN echo '97abaae95836b496831aa216d39dd10ded0146c47071674fa2536e95417b7ecd  /usr
     && apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 \
          -o Acquire::Retries=0 install -y --no-install-recommends tmux tini \
     && rm -rf /var/lib/apt/lists/*
+COPY hooks/ /opt/eval-hooks/
 ENV PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/bin:$PATH
 ENV OPENHANDS_SUPPRESS_BANNER=1
 ENV OPENHANDS_BUILD_GIT_SHA=5f1430ebbec30747efe0d0e5e041fb7be36d782e
