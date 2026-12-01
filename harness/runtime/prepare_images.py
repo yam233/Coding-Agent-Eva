@@ -162,22 +162,27 @@ def load_record(registry_path, instance_id):
 
 
 def verify_official(record, image):
+    layers = ((image or {}).get('RootFS') or {}).get('Layers')
     if (not image or image.get('Architecture') != 'amd64' or image.get('Os') != 'linux'
-            or image.get('Descriptor', {}).get('digest') != record['amd64_manifest']['digest']
-            or image.get('RootFS', {}).get('Layers') != record['image_config']['rootfs_diff_ids']):
+            or (image.get('Descriptor') or {}).get('digest') != record['amd64_manifest']['digest']
+            or not isinstance(layers, list)):
         raise ValueError('Docker official image differs from pinned descriptor or RootFS')
+    # The bounded registry always includes independently pinned RootFS metadata.
+    # For older manifest-only records, use layers from the verified digest.
+    if 'image_config' in record and layers != (record['image_config'] or {}).get('rootfs_diff_ids'):
+        raise ValueError('Docker official image differs from pinned descriptor or RootFS')
+    return layers
 
 
 def _image_id_valid(value):
     return isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value) is not None
 
 
-def verify_agent(record, image):
-    base = record['image_config']['rootfs_diff_ids']
+def verify_agent(base_layers, image):
     layers = ((image or {}).get('RootFS') or {}).get('Layers')
     if (not image or image.get('Architecture') != 'amd64' or image.get('Os') != 'linux'
             or not _image_id_valid(image.get('Id'))
-            or not isinstance(layers, list) or layers[:len(base)] != base
+            or not isinstance(layers, list) or layers[:len(base_layers)] != base_layers
             or any(item.lower().startswith(('http_proxy=', 'https_proxy=', 'all_proxy='))
                    for item in (image.get('Config') or {}).get('Env') or [])):
         raise ValueError('Agent image ID/base/architecture/proxy environment is invalid')
@@ -271,8 +276,8 @@ def recipe_matches(image, recipe):
     return labels.get(RECIPE_LABEL) == recipe['sha256'] and labels.get(MIRROR_LABEL) == recipe['apt_mirror']
 
 
-def verify_recipe_agent(record, image, recipe, expected_id=None):
-    verify_agent(record, image)
+def verify_recipe_agent(base_layers, image, recipe, expected_id=None):
+    verify_agent(base_layers, image)
     if not recipe_matches(image, recipe):
         raise ValueError('Agent image recipe/mirror labels differ from the immutable tag')
     if expected_id and image['Id'] != expected_id:
@@ -280,15 +285,29 @@ def verify_recipe_agent(record, image, recipe, expected_id=None):
 
 
 @contextmanager
-def agent_build_lock(recipe):
-    locks = ROOT / '.cache/harness-images/locks'
-    locks.mkdir(parents=True, exist_ok=True)
-    with (locks / (recipe['sha256'] + '.lock')).open('a') as lock:
+def _preparation_lock(path, conflict):
+    with path.open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError('Another preparation owns this Agent image recipe') from None
+            raise RuntimeError(conflict) from None
         yield
+
+
+@contextmanager
+def image_output_lock(output):
+    output = Path(output).resolve()
+    if output.is_relative_to(ROOT / 'data'):
+        raise ValueError('Image preparation cannot write inside datasets')
+    output.mkdir(parents=True, exist_ok=True)
+    with _preparation_lock(output / '.image-preparation.lock', 'Another preparation owns this output directory'):
+        yield output
+
+
+def agent_build_lock(recipe):
+    locks = ROOT / '.cache/harness-images/locks'
+    locks.mkdir(parents=True, exist_ok=True)
+    return _preparation_lock(locks / (recipe['sha256'] + '.lock'), 'Another preparation owns this Agent image recipe')
 
 
 def agent_build_command(recipe, tag, metadata, budget):
@@ -673,17 +692,18 @@ def prepare(registry_path, instance_id, output, proxy_url=DEFAULT_IMAGE_PROXY, t
     _proxy_port(proxy_url)
     record, manifest, registry_sha = load_record(registry_path, instance_id)
     recipe = agent_recipe(record, apt_mirror, budget, proxy_url=proxy_url)
-    agent_tag = agent_image_tag(record, recipe)
-    cfg = {'official_image': record['pinned_ref'], 'agent_image_tag': agent_tag}
     if task_config_path is not None:
         task = json.loads(Path(task_config_path).read_text())
-        if (task['instance_id'] != instance_id or task_image_recipe(task) != recipe
-                or task['agent_image_tag'] != agent_tag):
+        if task['instance_id'] != instance_id or task_image_recipe(task) != recipe:
             raise ValueError('Task config differs from the requested Agent image recipe')
-    output = Path(output).resolve()
-    if output.is_relative_to(ROOT / 'data'):
-        raise ValueError('Image preparation cannot write inside datasets')
-    output.mkdir(parents=True, exist_ok=True)
+    with image_output_lock(output) as output:
+        return _prepare_locked(record, manifest, registry_sha, output, proxy_url, timeout, budget, recipe)
+
+
+def _prepare_locked(record, manifest, registry_sha, output, proxy_url, timeout, budget, recipe):
+    instance_id = record['instance_id']
+    agent_tag = agent_image_tag(record, recipe)
+    cfg = {'official_image': record['pinned_ref'], 'agent_image_tag': agent_tag}
     number = 1
     while (output / f'image-preparation-{number:03}.json').exists():
         number += 1
@@ -722,7 +742,7 @@ def prepare(registry_path, instance_id, output, proxy_url=DEFAULT_IMAGE_PROXY, t
                 if result.returncode:
                     raise RuntimeError('Docker OCI import failed')
                 official = inspect_image(record['pinned_ref'], budget)
-            verify_official(record, official)
+            base_layers = verify_official(record, official)
             with agent_build_lock(recipe):
                 stage('inspect_agent')
                 agent = inspect_image(agent_tag, budget)
@@ -739,7 +759,7 @@ def prepare(registry_path, instance_id, output, proxy_url=DEFAULT_IMAGE_PROXY, t
                     if result.returncode:
                         raise RuntimeError('Agent image build failed')
                     agent = inspect_image(agent_tag, budget)
-                verify_recipe_agent(record, agent, recipe, expected_id)
+                verify_recipe_agent(base_layers, agent, recipe, expected_id)
             budget.remaining()
             if expected_id is None:
                 images = {'pinned_ref': record['pinned_ref'], 'official': image_summary(official),

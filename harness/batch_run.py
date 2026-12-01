@@ -289,29 +289,30 @@ def prepare_image(record, cfg, case):
     recipe = prepare_images.agent_recipe(record, None, budget)
     if prepare_images.task_image_recipe(cfg) != recipe:
         raise ValueError('Task config differs from the requested Agent image recipe')
-    image_record = case / 'images.json'
-    agent_tag = cfg['agent_image_tag']
-    expected_id = (prepare_images.prepared_agent_id(json.loads(image_record.read_text()), cfg, recipe)
-                   if image_record.exists() else None)
-    official = inspect_image(cfg['official_image'])
-    if official is None:
-        code = command(['docker', 'pull', '--platform', cfg['platform'], cfg['official_image']], case / 'pull.log', 1800)
-        if code:
-            raise RuntimeError('Official image pull failed')
+    with prepare_images.image_output_lock(case) as case:
+        image_record = case / 'images.json'
+        agent_tag = cfg['agent_image_tag']
+        expected_id = (prepare_images.prepared_agent_id(json.loads(image_record.read_text()), cfg, recipe)
+                       if image_record.exists() else None)
         official = inspect_image(cfg['official_image'])
-    prepare_images.verify_official(record, official)
-    with prepare_images.agent_build_lock(recipe):
-        agent = inspect_image(agent_tag)
-        if agent is None and expected_id is None:
-            args = prepare_images.agent_build_command(recipe, agent_tag, case / 'build-metadata.json', budget)
-            if command(args, case / 'build.log', 1800):
-                raise RuntimeError('Agent image build failed')
+        if official is None:
+            code = command(['docker', 'pull', '--platform', cfg['platform'], cfg['official_image']], case / 'pull.log', 1800)
+            if code:
+                raise RuntimeError('Official image pull failed')
+            official = inspect_image(cfg['official_image'])
+        base_layers = prepare_images.verify_official(record, official)
+        with prepare_images.agent_build_lock(recipe):
             agent = inspect_image(agent_tag)
-        prepare_images.verify_recipe_agent(record, agent, recipe, expected_id)
-    if expected_id is None:
-        dump(image_record, {'pinned_ref': record['pinned_ref'], 'official': prepare_images.image_summary(official),
-                            'agent': prepare_images.image_summary(agent), 'agent_image_tag': agent_tag,
-                            'build_recipe': recipe})
+            if agent is None and expected_id is None:
+                args = prepare_images.agent_build_command(recipe, agent_tag, case / 'build-metadata.json', budget)
+                if command(args, case / 'build.log', 1800):
+                    raise RuntimeError('Agent image build failed')
+                agent = inspect_image(agent_tag)
+            prepare_images.verify_recipe_agent(base_layers, agent, recipe, expected_id)
+        if expected_id is None:
+            dump(image_record, {'pinned_ref': record['pinned_ref'], 'official': prepare_images.image_summary(official),
+                                'agent': prepare_images.image_summary(agent), 'agent_image_tag': agent_tag,
+                                'build_recipe': recipe})
 
 
 def build(registry_path, output, model='flash', limit=None, cleanup=False, agent_environment=None,

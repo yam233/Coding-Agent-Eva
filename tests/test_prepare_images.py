@@ -15,7 +15,7 @@ import tempfile
 import time
 import unittest
 import warnings
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from unittest.mock import patch
 
 from urllib.error import HTTPError, URLError
@@ -109,7 +109,7 @@ class PrepareImagesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.api.verify_official(row, dict(image, Descriptor={'digest': 'wrong'}))
         with self.assertRaises(ValueError):
-            self.api.verify_agent(row, dict(image, Config={'Env': ['HTTPS_PROXY=http://secret']}))
+            self.api.verify_agent(row['image_config']['rootfs_diff_ids'], dict(image, Config={'Env': ['HTTPS_PROXY=http://secret']}))
 
     def test_cached_blob_reused_only_after_full_hash_check(self):
         good = self.root / 'old'
@@ -454,6 +454,58 @@ class PrepareImagesTests(unittest.TestCase):
         self.assertEqual(len(images), 3)
         saved = json.loads((self.root / 'first/images.json').read_text())
         self.assertEqual(images[saved['agent_image_tag']]['Id'], first['agent_image_id'])
+
+    def test_overlapping_different_recipes_cannot_publish_to_the_same_output(self):
+        from harness import batch_run
+        path, row = registry_fixture(self.root)
+        official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
+                    'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
+        owner_recipe = self.api.agent_recipe(row, None, self.api.Budget(5), proxy_url=self.api.DEFAULT_IMAGE_PROXY)
+        other_recipe = self.api.agent_recipe(row, self.api.APT_MIRROR, self.api.Budget(5),
+                                             proxy_url=self.api.DEFAULT_IMAGE_PROXY)
+        legacy = batch_run.task_config(row)
+        owner_id = 'sha256:' + 'a' * 64
+        images = {row['pinned_ref']: official}
+        for recipe, image_id in ((owner_recipe, owner_id), (other_recipe, 'sha256:' + 'b' * 64),
+                                 (legacy['agent_build_recipe'], 'sha256:' + 'c' * 64)):
+            images[self.api.agent_image_tag(row, recipe)] = dict(official, Id=image_id, Config={'Labels': {
+                self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: recipe['apt_mirror']}})
+
+        for mode in ('bounded', 'legacy'):
+            with self.subTest(mode=mode):
+                output = self.root / mode
+                self.assertFalse(output.exists())
+                overlaps = []
+
+                def inspect(ref, *unused):
+                    if ref == row['pinned_ref'] and not overlaps:
+                        overlaps.append(ref)
+                        images_path = output / 'images.json'
+                        self.assertFalse(images_path.exists())
+                        audit_path = output / 'image-preparation-001.json'
+                        first_audit = audit_path.read_bytes()
+                        # Enter a second preparation while the first owns this empty output.
+                        with self.assertRaisesRegex(RuntimeError, 'owns this.*output'):
+                            if mode == 'bounded':
+                                self.api.prepare(path, row['instance_id'], output, timeout=5,
+                                                 apt_mirror=self.api.APT_MIRROR)
+                            else:
+                                batch_run.prepare_image(row, legacy, output)
+                        self.assertFalse(images_path.exists())
+                        self.assertEqual(audit_path.read_bytes(), first_audit)
+                    return images[ref]
+
+                with patch.object(self.api, 'wall_deadline', side_effect=lambda _: nullcontext()), \
+                        patch.object(self.api, 'inspect_image', side_effect=inspect), \
+                        patch.object(batch_run, 'inspect_image', side_effect=inspect), redirect_stdout(io.StringIO()):
+                    result = self.api.prepare(path, row['instance_id'], output, timeout=5)
+                self.assertEqual(overlaps, [row['pinned_ref']])
+                self.assertEqual(result['agent_image_id'], owner_id)
+                self.assertEqual(len(list(output.glob('image-preparation-*.json'))), 1)
+                audit = json.loads((output / 'image-preparation-001.json').read_text())
+                self.assertEqual(audit['agent_image_id'], owner_id)
+                saved = json.loads((output / 'images.json').read_text())
+                self.assertEqual(saved['agent']['Id'], owner_id)
 
     def test_existing_preparation_record_cannot_be_replaced_by_a_different_recipe(self):
         path, row = registry_fixture(self.root)

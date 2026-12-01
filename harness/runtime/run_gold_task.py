@@ -468,8 +468,7 @@ def execute(config_path, output, model_alias='flash'):
             if (official.get('Os') != 'linux'
                     or official.get('Descriptor', {}).get('digest') != cfg['official_image'].rsplit('@', 1)[-1]):
                 raise ValueError('Official image does not match the prepared digest and platform')
-            verify_recipe_agent({'image_config': {'rootfs_diff_ids': layers}}, image,
-                                cfg['agent_build_recipe'], cfg['agent_image_id'])
+            verify_recipe_agent(layers, image, cfg['agent_build_recipe'], cfg['agent_image_id'])
         report.update(agent_image_id=image['Id'], agent_image_created=image['Created'],
                       official_base_image_id=official['Id'], litellm_local_model_cost_map=True)
         key = read_api_key(ROOT / oh['api_key_file'])

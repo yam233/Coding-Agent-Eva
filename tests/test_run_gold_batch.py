@@ -89,6 +89,32 @@ class GoldBatchTests(unittest.TestCase):
                     self.api.prepare_image(row, cfg, root)
             command.assert_not_called()
 
+    def test_legacy_preparation_verifies_layers_from_manifest_only_registry(self):
+        from test_prepare_images import registry_fixture
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, row = registry_fixture(root)
+            row.pop('image_config')
+            cfg = self.api.task_config(row)
+            digest = row['amd64_manifest']['digest']
+            official = {'Id': digest, 'Architecture': 'amd64', 'Os': 'linux',
+                        'Descriptor': {'digest': digest}, 'RootFS': {'Layers': ['sha256:' + 'a' * 64]}}
+            agent_id = 'sha256:' + 'e' * 64
+            agent = dict(official, Id=agent_id, Config={'Labels': {
+                'org.coding-agent-eval.build-recipe-sha256': cfg['agent_build_recipe']['sha256'],
+                'org.coding-agent-eval.apt-mirror': ''}})
+            with patch.object(self.api, 'inspect_image', side_effect=[official, agent]), \
+                    patch.object(self.api, 'command') as command:
+                self.api.prepare_image(row, cfg, root)
+            command.assert_not_called()
+            self.assertEqual(json.loads((root / 'images.json').read_text())['agent']['Id'], agent_id)
+            wrong = dict(agent, RootFS={'Layers': ['sha256:' + 'b' * 64]})
+            with patch.object(self.api, 'inspect_image', side_effect=[official, wrong]), \
+                    patch.object(self.api, 'command') as command:
+                with self.assertRaisesRegex(ValueError, 'Agent image.*base'):
+                    self.api.prepare_image(row, cfg, root)
+            command.assert_not_called()
+
     def test_registry_must_cover_exact_candidate_and_pin_raw_manifests(self):
         rows, _ = read_candidates()
         payload = {'schemaVersion':2,'mediaType':'application/vnd.oci.image.manifest.v1+json'}
