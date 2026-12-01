@@ -1,8 +1,10 @@
 """Runner boundaries only; tests never invoke models or Docker."""
+from contextlib import ExitStack, contextmanager
 import copy
 import importlib
 import importlib.util
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -148,6 +150,78 @@ class RunGoldTaskTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'failed')
                 self.assertIn('Agent image', result['error']['message'])
                 credentials.assert_not_called()
+
+    @unittest.skipUnless(importlib.util.find_spec('openhands'), 'Requires pinned .venv-openhands SDK')
+    def test_unreadable_terminal_receipts_still_verify_cleanup_and_publish_failed_run(self):
+        from harness import batch_run
+        from harness.runtime.model_relay import ModelRelay
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            stack.callback(logging.disable, logging.root.manager.disable)
+            root, cid = Path(temp).resolve(), 'c'*64
+            output = root/'run'
+            path, cfg = self.recipe_task(root)
+            policy, _ = batch_run.load_execution_policy(ROOT/'config/execution-budget-v1.json')
+            cfg = batch_run.apply_execution_policy(cfg,policy)
+            path.write_text(json.dumps(cfg))
+            image_id = 'sha256:'+'f'*64
+            (root/'images.json').write_text(json.dumps({'pinned_ref':cfg['official_image'],
+                'agent_image_tag':cfg['agent_image_tag'],'build_recipe':cfg['agent_build_recipe'],
+                'agent':{'Id':image_id}}))
+            official = {'Id':image_id,'Architecture':'amd64','Os':'linux','Created':'test',
+                'Descriptor':{'digest':cfg['official_image'].rsplit('@',1)[1]},'RootFS':{'Layers':['base']}}
+            stack.enter_context(patch.object(self.api.subprocess,'check_output',return_value=json.dumps([official])))
+            stack.enter_context(patch.object(self.api,'verify_recipe_agent'))
+            stack.enter_context(patch.object(self.api,'read_api_key',return_value='fixture-key'))
+            stack.enter_context(patch.object(self.api,'check_ready',return_value={}))
+            stack.enter_context(patch.object(self.api,'archive_source',return_value=self.api.source_manifest()))
+            fake_relay = stack.enter_context(patch('harness.runtime.model_relay.ModelRelay',autospec=ModelRelay)).return_value
+            fake_relay.base_url = 'http://host.docker.internal:1/v1'
+            fake_relay.token = 'fixture-relay'
+            fake_relay.ledger = None
+            fake_relay.summary.return_value = {}
+            fake_relay.probe_connection.return_value = {}
+            workspace = Mock()
+            workspace.get_server_info.return_value = dict.fromkeys(
+                ('version','sdk_version','tools_version','workspace_version'),'1.64.1')
+            workspace.execute_command.return_value = SimpleNamespace(exit_code=0,stdout='',stderr='')
+
+            @contextmanager
+            def manager(image,url,policy,report):
+                report.update(container_id=cid,terminal_network={'agent_base_url':url})
+                (output/'terminal-views.jsonl').touch()
+                yield workspace
+            stack.enter_context(patch.object(self.api,'isolated_workspace',manager))
+            conversation = stack.enter_context(patch.object(self.api,'create_conversation')).return_value
+            conversation.state.execution_status.value = 'finished'
+            removed = stack.enter_context(patch.object(self.api,'ensure_container_removed'))
+            read = Path.read_bytes
+            receipts = {'terminal-source.json','terminal-views.jsonl'}
+            def read_except_receipts(path):
+                if path.parent == output and path.name in receipts:
+                    raise PermissionError('unreadable fixture receipt')
+                return read(path)
+            stack.enter_context(patch.object(Path,'read_bytes',read_except_receipts))
+            stack.enter_context(patch.dict(os.environ,{'OH_SESSION_API_KEYS_0':'before-fixture'}))
+            self.api.execute(path, output)
+            recorded = json.loads((output/'run.json').read_text())
+            self.assertEqual(recorded['status'],'failed')
+            self.assertEqual(recorded['container_cleanup'],'passed')
+            self.assertEqual(set(recorded['terminal_evidence_errors']), receipts)
+            self.assertTrue(all(v == 'PermissionError' for v in recorded['terminal_evidence_errors'].values()))
+            self.assertEqual(json.loads((output/'runtime-state.json').read_text())['stage'],'finalized')
+            self.assertEqual(os.environ['OH_SESSION_API_KEYS_0'],'before-fixture')
+            removed.assert_called_once_with(cid)
+
+    def test_missing_view_sidecar_is_optional_only_when_transport_recorded_no_views(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            (output/'terminal-source.json').write_text('{}')
+            for count, expected in [(0,'patch_exported'), (1,'failed')]:
+                report = {'status':'patch_exported', 'model_transport':{'summary':{'terminal_views_recorded':count}}}
+                self.api.bind_terminal_evidence(output, report)
+                self.assertEqual(report['status'],expected)
+                if count:
+                    self.assertEqual(report['terminal_evidence_errors'],{'terminal-views.jsonl':'FileNotFoundError'})
 
     def test_output_cannot_overwrite_or_enter_datasets(self):
         with tempfile.TemporaryDirectory() as td:

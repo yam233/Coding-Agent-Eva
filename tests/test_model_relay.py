@@ -1,5 +1,6 @@
 """Exercise the real local HTTP relay without calling an external model."""
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -269,10 +270,39 @@ class ModelRelayTests(unittest.TestCase):
                 self.assertEqual(self.call(relay,json.dumps(body).encode())[0],200)
         records = [json.loads(row) for row in (self.root/'terminal-views.jsonl').read_text().splitlines()]
         self.assertEqual(len(records),1)
-        self.assertEqual(records[0]['text'],'<REDACTED> in view')
+        self.assertEqual(records[0]['content'],'<REDACTED> in view')
+        self.assertTrue(records[0]['content_redacted'])
         self.assertEqual(records[0]['tool_call_id'],'call-1')
         self.assertEqual(json.loads(self.requests[0]['body'])['messages'],history)
         self.assertEqual(json.loads((self.root/'usage-summary.json').read_text())['attempts'],2)
+
+    def test_multipart_terminal_wire_evidence_matches_each_loopback_request(self):
+        from harness.runtime.terminal_policy import POLICY
+        forms = [
+            [{'type':'text','text':'a'}, {'type':'text','text':'b'}],
+            'a\nb',
+            [{'type':'text','text':'a\nb'}],
+        ]
+        budget = {'version':'agent-budget-v1','estimator':'utf8-framed-v1',
+                  'max_total_tokens':100000,'max_output_tokens':4096}
+        with self.relay(resource_budget=budget,terminal_policy=POLICY) as relay:
+            for content in forms + forms[:1]:
+                history = [{'role':'assistant','tool_calls':[{'id':'c','function':{'name':'terminal'}}]},
+                           {'role':'tool','tool_call_id':'c','content':content}]
+                body = json.dumps({'model':'deepseek-v4.1-flash','temperature':0,
+                                   'max_tokens':4096,'messages':history}).encode()
+                self.assertEqual(self.call(relay,body)[0],200)
+                self.assertEqual(self.requests[-1]['body'],body)
+        records = [json.loads(line) for line in (self.root/'terminal-views.jsonl').read_text().splitlines()]
+        self.assertEqual(len(records),3)
+        for record, request in zip(records,self.requests):
+            actual = json.loads(request['body'])['messages'][-1]['content']
+            self.assertEqual(record['content'], actual)
+            canonical = json.dumps(actual,sort_keys=True,separators=(',',':'),ensure_ascii=True)
+            self.assertEqual(record['content_sha256_before_redaction'],hashlib.sha256(canonical.encode()).hexdigest())
+            self.assertEqual(record['version'],'terminal-wire-content-v1')
+            self.assertFalse(record['content_redacted'])
+        self.assertEqual(len({r['content_sha256_before_redaction'] for r in records}),3)
 
     def test_sequential_model_requests_reuse_one_upstream_tcp_connection(self):
         with self.relay(request_budget_seconds=2) as relay:

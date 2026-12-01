@@ -30,7 +30,7 @@ def probe(image, output):
     if not re.fullmatch('sha256:[0-9a-f]{64}', image):
         raise ValueError('Provide the full ID of an existing local image')
     commands = {
-        0: "python -c \"print('HEAD-'+('x'*20000)+'MIDDLE-'+str(391*89)+('z'*20000)+'-TAIL')\"",
+        0: "python -c \"print('HEAD-'+str(71*13)+('x'*20000)+'MIDDLE-'+str(391*89)+('z'*20000)+'-TAIL-'+str(79*17))\"",
         2: "python -c \"print('OVERFLOW-'+('w'*540000)+'-END')\"",
         4: 'touch /tmp/eval-interrupt-started && sleep 90',
     }
@@ -192,12 +192,18 @@ def probe(image, output):
                 raw = (folder / pane['path']).read_bytes()
                 assert hashlib.sha256(raw).hexdigest() == pane['sha256']
                 assert requests[-1]['prompt_cache_key'] == str(session)
-                view = dict(wire_views(requests[-1]['messages'], 4096))[call]
+                content = dict(wire_views(requests[-1]['messages'], 4096))[call]
+                # The upstream has exactly one SDK text block for the projected result.
+                if isinstance(content, list):
+                    assert len(content) == 1
+                    view = content[0]['text']
+                else:
+                    view = content
                 assert '[terminal view: omitted SDK-rendered UTF-8 bytes [' in view
                 if number == 0:
                     assert pane['source_complete'] and pane['observed_bytes'] > 40000
                     assert b'MIDDLE-34799' in raw and 'MIDDLE-34799' not in view
-                    assert 'HEAD-' in view and '-TAIL' in view
+                    assert 'HEAD-923' in view and '-TAIL-1343' in view
                 else:
                     assert not pane['source_complete'] and pane['omitted_bytes'] > 0
                     assert len(raw) == POLICY['source_bytes_per_pane']

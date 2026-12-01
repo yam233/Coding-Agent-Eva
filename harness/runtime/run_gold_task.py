@@ -235,21 +235,49 @@ def archive_outputs(container_id, events, output, secret_values, timeout_seconds
     return result
 
 
+def publish_terminal_source(output, report, manifest):
+    try:
+        atomic_dump(output / 'terminal-source.json', manifest)
+    except OSError as exc:
+        report.setdefault('terminal_evidence_errors', {})['terminal-source.json'] = type(exc).__name__
+
+
+def bind_terminal_evidence(output, report):
+    summary = report.get('model_transport', {}).get('summary', {})
+    errors = dict(report.get('terminal_evidence_errors', {}))
+    if summary.get('terminal_view_error'):
+        errors['terminal-views.jsonl'] = summary['terminal_view_error']
+    receipts = [('terminal-source.json', 'terminal_source_sha256', True),
+                ('terminal-views.jsonl', 'terminal_views_sha256', bool(summary.get('terminal_views_recorded')))]
+    for name, field, required in receipts:
+        try:
+            report[field] = sha((output / name).read_bytes())
+        except FileNotFoundError as exc:
+            if required:
+                errors.setdefault(name, type(exc).__name__)
+        except OSError as exc:
+            errors.setdefault(name, type(exc).__name__)
+    if errors:
+        report.update(status='failed', partial_patch=False, terminal_evidence_errors=errors)
+        if report.get('termination_reason') in (None, 'completed'):
+            report['termination_reason'] = 'terminal_evidence_unavailable'
+
+
 def finish_conversation(conversation, container_id, events, output, secret_values, report):
     """Do not delay interruption cleanup with optional output-copy operations."""
     if report.get('deadline_stop'):
         if report.get('config', {}).get('terminal_policy'):
             value = source_manifest()
             value['omissions'] = ['deadline_stopped_container_before_source_export']
-            atomic_dump(output / 'terminal-source.json', value)
+            publish_terminal_source(output, report, value)
         dump(output / 'tool-output-archive.json', {'status': 'skipped', 'files': [],
             'reason': 'Deadline stopped the container; no post-deadline workspace reads or SDK close'})
         return
     stopped = report.get('execution_status') == 'finished' or (
         report.get('partial_patch') is True and can_export_partial(
             report.get('termination_reason'), report.get('execution_status'), events))
-    try:
-        if report.get('config', {}).get('terminal_policy'):
+    if report.get('config', {}).get('terminal_policy'):
+        try:
             source = archive_source(container_id, output, secret_values, stopped)
             indexed = {(a['action_id'],a['tool_call_id']) for a in source['actions']}
             for e in events:
@@ -259,7 +287,10 @@ def finish_conversation(conversation, container_id, events, output, secret_value
                         source['complete'] = False
                         source['omissions'].append({'action_id':pair[0], 'tool_call_id':pair[1],
                                                    'reason':'no_pty_execution_or_missing_capture'})
-            atomic_dump(output / 'terminal-source.json', redact(source, secret_values))
+            publish_terminal_source(output, report, redact(source, secret_values))
+        except Exception as exc:
+            report.setdefault('terminal_evidence_errors', {})['terminal-source.json'] = type(exc).__name__
+    try:
         if report.get('model_transport') and report.get('status') != 'patch_exported':
             from harness.runtime.failure_evidence import capture_failure
             safe = report.get('execution_status') in ('error', 'finished')
@@ -454,7 +485,7 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
             snapshots.append((path, path.relative_to(ROOT).as_posix()))
         manifest = source_manifest()
         manifest['omissions'] = ['source_export_pending_or_interrupted']
-        atomic_dump(output / 'terminal-source.json', manifest)
+        publish_terminal_source(output, report, manifest)
     if cfg.get('agent_build_recipe'):
         snapshots.extend([(config_path.with_name('images.json'), 'config/images.json'),
                           (ROOT / 'harness/runtime/prepare_images.py', 'harness/runtime/prepare_images.py')])
@@ -540,6 +571,8 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
     try:
         previous_term = signal.signal(signal.SIGTERM, cancelled)
         checkpoint('starting')
+        if report.get('terminal_evidence_errors'):
+            raise RuntimeError('Required terminal evidence cannot be initialized')
         image, official = inspect(cfg['agent_image_tag']), inspect(cfg['official_image'])
         if image['Architecture'] != 'amd64' or official['Architecture'] != 'amd64':
             raise RuntimeError('Official and Agent images must be amd64')
@@ -674,46 +707,45 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
         report['status'] = 'failed'
         report['error'] = redact({'type': type(exc).__name__, 'message': str(exc)}, secret_values)
     finally:
-        if relay_started:
-            try:
-                relay.__exit__(None, None, None)
-                report['model_transport']['summary'] = relay.summary()
-                if relay.ledger is not None:
-                    report['usage_summary_file'] = 'usage-summary.json'
-                    report['usage_summary_sha256'] = sha((output / 'usage-summary.json').read_bytes())
-                    if relay.ledger.exhausted_reason:
-                        report.update(status='failed', partial_patch=False, termination_reason='budget_exhausted',
-                                      budget_exhausted_reason=relay.ledger.exhausted_reason)
-            except Exception as exc:
-                report['status'] = 'failed'
-                report['relay_shutdown_error'] = type(exc).__name__
-        if cfg.get('terminal_policy'):
-            report['terminal_source_sha256'] = sha((output / 'terminal-source.json').read_bytes())
-            views = output / 'terminal-views.jsonl'
-            if views.is_file():
-                report['terminal_views_sha256'] = sha(views.read_bytes())
-        if container_id and not report.get('deadline_stop'):
-            try:
-                ensure_container_removed(container_id)
-                report['container_cleanup'] = 'passed'
-            except Exception as exc:
-                report['status'] = 'failed'; report['container_cleanup'] = type(exc).__name__
-        if old_key is None:
-            os.environ.pop('OH_SESSION_API_KEYS_0', None)
-        else:
-            os.environ['OH_SESSION_API_KEYS_0'] = old_key
-        stream.close()
-        if previous_term is not None:
-            signal.signal(signal.SIGTERM, previous_term)
-        report['event_counts'] = dict(counts)
-        enter_phase('finalized')
-        report['finished_at'] = now()
-        report['trace_integrity'] = analyze_trace(recorded, dict(counts))['integrity']
-        changed = [p for p, wanted in sources.items() if not Path(p).is_file() or sha(Path(p).read_bytes()) != wanted]
-        if changed:
-            report['status'] = 'failed'; report['source_change_detected'] = changed
-        atomic_dump(output / 'run.json', redact(report, secret_values))
-        checkpoint('finalized')
+        try:
+            if relay_started:
+                try:
+                    relay.__exit__(None, None, None)
+                    report['model_transport']['summary'] = relay.summary()
+                    if relay.ledger is not None:
+                        report['usage_summary_file'] = 'usage-summary.json'
+                        report['usage_summary_sha256'] = sha((output / 'usage-summary.json').read_bytes())
+                        if relay.ledger.exhausted_reason:
+                            report.update(status='failed', partial_patch=False, termination_reason='budget_exhausted',
+                                          budget_exhausted_reason=relay.ledger.exhausted_reason)
+                except Exception as exc:
+                    report['status'] = 'failed'
+                    report['relay_shutdown_error'] = type(exc).__name__
+            if cfg.get('terminal_policy'):
+                bind_terminal_evidence(output, report)
+        finally:
+            if container_id and not report.get('deadline_stop'):
+                try:
+                    ensure_container_removed(container_id)
+                    report['container_cleanup'] = 'passed'
+                except Exception as exc:
+                    report['status'] = 'failed'; report['container_cleanup'] = type(exc).__name__
+            if old_key is None:
+                os.environ.pop('OH_SESSION_API_KEYS_0', None)
+            else:
+                os.environ['OH_SESSION_API_KEYS_0'] = old_key
+            stream.close()
+            if previous_term is not None:
+                signal.signal(signal.SIGTERM, previous_term)
+            report['event_counts'] = dict(counts)
+            enter_phase('finalized')
+            report['finished_at'] = now()
+            report['trace_integrity'] = analyze_trace(recorded, dict(counts))['integrity']
+            changed = [p for p, wanted in sources.items() if not Path(p).is_file() or sha(Path(p).read_bytes()) != wanted]
+            if changed:
+                report['status'] = 'failed'; report['source_change_detected'] = changed
+            atomic_dump(output / 'run.json', redact(report, secret_values))
+            checkpoint('finalized')
     return report
 
 

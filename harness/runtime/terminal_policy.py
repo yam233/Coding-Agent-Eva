@@ -34,9 +34,16 @@ def wire_views(messages, limit):
         if name != 'terminal':
             continue
         content = msg['content']
-        if isinstance(content, list):
-            content = '\n'.join(p['text'] for p in content if p['type'] == 'text')
-        if not isinstance(content, str) or len(content.encode()) > limit:
+        if isinstance(content, str):
+            visible_bytes = len(content.encode())
+        elif isinstance(content, list) and all(isinstance(part, dict) and part.get('type') == 'text'
+                                              and isinstance(part.get('text'), str) for part in content):
+            # Budget an extra separator byte between parts, as the SDK renderer does.
+            # The receipt retains the unmodified content and its actual boundaries.
+            visible_bytes = sum(len(part['text'].encode()) for part in content) + max(0, len(content) - 1)
+        else:
+            raise ValueError('Unsupported terminal wire content')
+        if visible_bytes > limit:
             raise ValueError('Terminal response exceeds its final model-view bound')
         views.append((ident, content))
     return views

@@ -24,7 +24,7 @@ import uuid
 
 from harness.common.swebench_artifacts import redact
 from harness.runtime.terminal_policy import validate_terminal_policy, wire_views
-from harness.runtime.usage import BudgetExhausted, BudgetLedger, estimate_request, strict_json
+from harness.runtime.usage import BudgetExhausted, BudgetLedger, estimate_request, fingerprint, strict_json
 
 
 def _exception_metadata(error):
@@ -97,6 +97,7 @@ class ModelRelay:
                 raise ValueError('Bounded terminal views require the resource ledger')
         self.terminal_policy = terminal_policy
         self._view_hashes = set()
+        self._terminal_view_error = None
         self.token = secrets.token_urlsafe(32)
         self._view_secrets = [api_key, self.token, *secret_values]
         self.base_url = None
@@ -131,7 +132,9 @@ class ModelRelay:
                     'network_route': 'explicit_local_proxy' if self._proxy else 'direct',
                     'sdk_retries': 0, 'request_body_preserved': True,
                     'client_scope': 'relay_lifetime', 'keepalive_seconds': self.KEEPALIVE_SECONDS,
-                    'diagnostics_file': 'model-requests.jsonl'}
+                    'diagnostics_file': 'model-requests.jsonl',
+                    **({'terminal_views_recorded': len(self._view_hashes),
+                        'terminal_view_error': self._terminal_view_error} if self.terminal_policy else {})}
 
     @staticmethod
     def _error(status, diagnostic_id):
@@ -144,14 +147,21 @@ class ModelRelay:
                                           'message': 'Run resource budget exhausted'}}).encode()
 
     def _save_terminal_views(self, views, attempt_id):
-        for ident, view in views:
-            digest = hashlib.sha256(view.encode()).hexdigest()
+        for ident, content in views:
+            digest = fingerprint(content)
             if (ident, digest) in self._view_hashes:
                 continue
-            record = {'tool_call_id': ident, 'attempt_id': attempt_id, 'scope': 'admitted_outbound_request',
-                      'utf8_bytes': len(view.encode()), 'sha256_before_redaction': digest, 'text': view}
-            with (self._output / 'terminal-views.jsonl').open('a', encoding='utf-8') as log:
-                log.write(json.dumps(redact(record, self._view_secrets)) + '\n')
+            record = {'version': 'terminal-wire-content-v1', 'tool_call_id': ident, 'attempt_id': attempt_id,
+                      'scope': 'admitted_outbound_request', 'content_sha256_before_redaction': digest,
+                      'content': content}
+            safe = redact(record, self._view_secrets)
+            safe['content_redacted'] = safe['content'] != content
+            try:
+                with (self._output / 'terminal-views.jsonl').open('a', encoding='utf-8') as log:
+                    log.write(json.dumps(safe) + '\n')
+            except OSError as exc:
+                self._terminal_view_error = type(exc).__name__
+                raise
             self._view_hashes.add((ident, digest))
 
     async def _forward(self, body, headers, diagnostic_id):

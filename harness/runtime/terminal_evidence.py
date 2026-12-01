@@ -66,14 +66,18 @@ def export_pane(output, name, raw, status, secrets, stopped):
     )
     # Replace in bytes to preserve ANSI, invalid UTF-8 and original offsets.
     # Mask a cut-off secret prefix as well when the stored prefix is incomplete.
-    clean = raw
-    for value in sorted((s.encode() for s in secrets if s), key=len, reverse=True):
-        if not (valid and final and not omitted):
-            for n in range(min(len(value) - 1, len(clean)), 0, -1):
-                if clean.endswith(value[:n]):
-                    clean = clean[:-n] + b'*' * n
+    complete = bool(stopped and valid and final and status.get('fenced') is True and not omitted)
+    clean = bytearray(raw)
+    for value in {secret.encode() for secret in secrets if secret}:
+        start = raw.find(value)
+        while start >= 0:
+            clean[start:start + len(value)] = b'*' * len(value)
+            start = raw.find(value, start + 1)
+        if not complete:
+            for n in range(min(len(value) - 1, len(raw)), 0, -1):
+                if raw.endswith(value[:n]):
+                    clean[-n:] = b'*' * n
                     break
-        clean = clean.replace(value, b'*' * len(value))
     target = output / 'terminal-source' / (name + '.pty')
     target.parent.mkdir(exist_ok=True)
     target.write_bytes(clean)
@@ -88,7 +92,7 @@ def export_pane(output, name, raw, status, secrets, stopped):
         'observed_sha256': source_hash if valid and final else None,
         'omitted_bytes': omitted if valid and final else None,
         'omitted_source_range': [stored, observed] if valid and final and omitted else None,
-        'source_complete': bool(stopped and valid and final and status.get('fenced') is True and not omitted),
+        'source_complete': complete,
         'drained': bool(valid and final),
         'verified_cut': bool(valid and final and status.get('fenced') is True),
     }

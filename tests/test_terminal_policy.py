@@ -197,3 +197,35 @@ class TerminalBoundaryTests(unittest.TestCase):
         from harness.runtime.terminal_policy import POLICY
         with self.assertRaises(ValueError):
             ModelRelay('http://127.0.0.1:9/v1', 'fixture', 'fixture', Path('.'), terminal_policy=POLICY)
+
+    def test_masks_union_of_complete_overlapping_and_boundary_secret_spans(self):
+        from harness.runtime.terminal_evidence import export_pane
+
+        cases = [
+            (b"issued synthetic-abcs", ["synthetic-abcs"], b"issued **************"),
+            (b"issued synthetic-ab", ["synthetic-abcs"], b"issued ************"),
+            (b"issued ababab", ["abab"], b"issued ******"),
+            (b"issued abcdex", ["abcd", "dexyz"], b"issued ******"),
+        ]
+        for raw, secrets, expected in cases:
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as temp:
+                out = Path(temp)
+                observed = raw + b"further bytes"
+                status = {"drained":True,"fenced":True,"observed_bytes":len(observed),
+                          "stored_bytes":len(raw),"omitted_bytes":len(observed)-len(raw),
+                          "observed_sha256":hashlib.sha256(observed).hexdigest()}
+                pane = export_pane(out, "pane-0001", raw, status, secrets, True)
+                self.assertEqual((out / pane["path"]).read_bytes(), expected)
+                self.assertEqual(pane["stored_sha256_before_redaction"],hashlib.sha256(raw).hexdigest())
+
+    def test_uncertain_end_of_stream_masks_trailing_secret_prefix(self):
+        from harness.runtime.terminal_evidence import export_pane
+
+        raw = b"issued partial-to"
+        receipt = {"drained": True, "fenced": False, "observed_sha256": hashlib.sha256(raw).hexdigest(),
+                   "stored_bytes": len(raw), "observed_bytes": len(raw), "omitted_bytes": 0}
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            pane = export_pane(out, "pane-0001", raw, receipt, ["partial-token"], True)
+            self.assertFalse(pane["source_complete"])
+            self.assertEqual((out / pane["path"]).read_bytes(), b"issued **********")
