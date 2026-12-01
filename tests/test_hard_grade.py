@@ -3,6 +3,7 @@ import importlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -82,6 +83,46 @@ class HardGradeTests(unittest.TestCase):
         self.assertEqual(got['official_report_path'], 'grading/logs/report.json')
         self.assertIn('grading/logs/report.json', got['source_files'])
         self.assertIn('predictions.jsonl', got['source_files'])
+
+    def test_cost_report_coalesces_identical_official_run_at_either_path_order(self):
+        from harness.cost_report import build_report
+        from harness.runtime.usage import BudgetLedger
+        from tests.test_usage import policy
+        ledger = BudgetLedger(policy(), output=self.run_dir)
+        ledger.reserve(40, 10, '1.1')
+        ledger.settle('1.1', {'prompt_tokens': 15, 'completion_tokens': 2, 'cost': 0.58})
+        ledger.persist_summary()
+        self.run.update(usage_summary_file='usage-summary.json',
+                        usage_summary_sha256=hashlib.sha256((self.run_dir / 'usage-summary.json').read_bytes()).hexdigest())
+        self.flush()
+        with patch.object(self.api, 'ROOT', self.root):
+            for name in ('aaa-copy', 'zzz-copy'):
+                archive = self.root / name
+                shutil.copytree(self.run_dir, archive)
+                standalone, = build_report(runs=[archive])['agent']
+                self.assertEqual(standalone['records'][0]['hard_status'], 'invalid')
+                self.assertIsNone(standalone['observed_cost_per_pass_usd'])
+                for pair in ([archive, self.run_dir], [self.run_dir, archive]):
+                    with self.subTest(pair=pair):
+                        group, = build_report(runs=pair)['agent']
+                        self.assertEqual((group['runs'], group['attempts'], group['distinct_resolved']), (1, 1, 1))
+                        self.assertEqual(group['observed_cost_per_pass_usd'], 0.58)
+                        self.assertEqual(group['records'][0]['source_run'], str(self.run_dir.resolve()))
+
+    def test_cost_report_rejects_different_grading_inputs_and_reports_in_relocated_copies(self):
+        from harness.cost_report import build_report
+        archive = self.root / 'first'
+        other = self.root / 'second'
+        for folder in (archive, other):
+            shutil.copytree(self.run_dir, folder)
+        with patch.object(self.api, 'ROOT', self.root):
+            for name in ('grading/invocation.json', 'predictions.jsonl', 'patch.diff', 'grading/logs/report.json'):
+                path = other / name
+                original = path.read_bytes()
+                path.write_bytes(original + b' ')
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Conflicting Agent'):
+                    build_report(runs=[archive, other])
+                path.write_bytes(original)
 
     def test_imports_unresolved_without_subjective_override(self):
         self.report['resolved'] = self.invocation['resolved'] = False

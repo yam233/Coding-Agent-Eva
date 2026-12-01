@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from harness.grading.hard_grade import load_hard_grade
+from harness.grading.hard_grade import _child, load_hard_grade
 from harness.grading.judge import attempts as judge_journal
 from harness.runtime.run_gold_task import agent_condition
 from harness.runtime.usage import (
@@ -244,15 +244,54 @@ def _run_record(folder, *, unpublished=False):
 
 def _execution_evidence(folder):
     hashes = {}
-    for name in ('events.jsonl', 'usage-attempts.jsonl'):
-        path = folder / name
+    paths = [_child(folder, name) for name in ('events.jsonl', 'usage-attempts.jsonl', 'predictions.jsonl', 'patch.diff')]
+    grading = _child(folder, 'grading')
+    invocation = _child(grading, 'invocation.json')
+    if invocation.is_file():
+        raw = invocation.read_bytes()
+        hashes['grading/invocation.json'] = hashlib.sha256(raw).hexdigest()
+        recorded = strict_json(raw)
+        reports = recorded.get('instance_reports', []) if isinstance(recorded, dict) else None
+        if not isinstance(reports, list):
+            raise ValueError('Cannot verify Agent archive grading inventory')
+        paths.extend(_child(grading, name) for name in reports)
+    for path in paths:
         if path.is_file():
             digest = hashlib.sha256()
             with path.open('rb') as stream:
                 for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                     digest.update(chunk)
-            hashes[name] = digest.hexdigest()
+            hashes[path.relative_to(folder).as_posix()] = digest.hexdigest()
     return hashes
+
+
+def _coalesce_agent_copies(copies):
+    if len(copies) == 1:
+        return [copies[0][1]]
+    record_hashes = {record_hash for record_hash, row in copies}
+    folders = sorted({Path(row['source_run']) for _, row in copies})
+    if len(record_hashes) != 1:
+        raise ValueError('Conflicting Agent archives for the same execution')
+    if len(folders) > 1:
+        evidence = _execution_evidence(folders[0])
+        if any(_execution_evidence(folder) != evidence for folder in folders[1:]):
+            raise ValueError('Conflicting Agent archives for the same execution')
+
+    # Only an explicitly selected location that the official verifier accepts
+    # can supply a verdict. A relocated archive by itself keeps its local status.
+    rows = [row for _, row in copies]
+    verified = [row for row in rows if row['hard_status'] in ('resolved', 'unresolved')]
+    if len({row['hard_status'] for row in verified}) > 1:
+        raise ValueError('Conflicting Agent verdicts for the same execution')
+    references = {}
+    for row in verified + rows:
+        if row['reused'] in references:
+            continue
+        if verified and row['hard_status'] != verified[0]['hard_status']:
+            row = dict(row, hard_status=verified[0]['hard_status'], resolved=verified[0]['resolved'],
+                       hard_source_run=verified[0]['source_run'])
+        references[row['reused']] = row
+    return references.values()
 
 
 def build_report(*, runs=(), experiments=(), judges=(), judge_attempts=()):
@@ -283,7 +322,7 @@ def build_report(*, runs=(), experiments=(), judges=(), judge_attempts=()):
             if run['instance_id'] != instance:
                 raise ValueError('Batch run map identity mismatch')
             selected[folder, state.get('reused_historical_run') is True] = state, run, record_hash
-    executions, references = {}, set()
+    executions = {}
     for (folder, reused), (state, run, record_hash) in sorted(selected.items()):
         condition = agent_condition(run)
         if run.get('condition_sha256', fingerprint(condition)) != fingerprint(condition):
@@ -291,17 +330,9 @@ def build_report(*, runs=(), experiments=(), judges=(), judge_attempts=()):
         phases = {'runner':run.get('phase_elapsed_seconds', {}), 'batch':state.get('phase_elapsed_seconds', {})}
         row = _row(folder, run, condition, reused, run['status'], _agent_usage(folder, run), phases)
         row.update(termination_reason=run.get('termination_reason'), batch_error=state.get('error_type'))
-        # The runner assigns one ID per execution. Validate the record and its
-        # bound usage on every copy, including historical references.
-        signature = (record_hash, row['hard_status'], row['resolved'])
-        prior_folder, prior_signature = executions.setdefault(run['run_id'], (folder, signature))
-        if (prior_signature != signature or
-                prior_folder != folder and _execution_evidence(prior_folder) != _execution_evidence(folder)):
-            raise ValueError('Conflicting Agent archives for the same execution')
-        reference = run['run_id'], reused
-        if reference not in references:
-            references.add(reference)
-            agent_rows.append(row)
+        executions.setdefault(run['run_id'], []).append((record_hash, row))
+    for copies in executions.values():
+        agent_rows.extend(_coalesce_agent_copies(copies))
     judge_rows = _judge_rows(judges, judge_attempts)
     groups = _groups(agent_rows)
     if unattributed:
