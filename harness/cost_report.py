@@ -8,7 +8,9 @@ from pathlib import Path
 
 from harness.grading.hard_grade import load_hard_grade
 from harness.runtime.run_gold_task import agent_condition
-from harness.runtime.usage import METRICS, aggregate_usage, fingerprint, normalize_usage
+from harness.runtime.usage import (
+    METRICS, aggregate_usage, fingerprint, normalize_usage, strict_json, validate_normalized_usage,
+)
 
 
 def _read(path):
@@ -39,6 +41,24 @@ def _row(folder, run, condition, reused, status, summary, phases=None):
             'phase_elapsed_seconds': phases or {}}
 
 
+def _judge_artifact(folder, name, manifest):
+    path = folder / name
+    bindings = manifest.get('files_sha256', {})
+    if not isinstance(bindings, dict):
+        raise ValueError('Invalid Judge artifact hash map')
+    if not path.is_file():
+        if name in bindings:
+            raise ValueError('Missing bound Judge artifact: ' + name)
+        return {}
+    raw = path.read_bytes()
+    if 'files_sha256' in manifest and bindings.get(name) != hashlib.sha256(raw).hexdigest():
+        raise ValueError('Judge artifact differs from manifest: ' + name)
+    result = strict_json(raw)
+    if not isinstance(result, dict):
+        raise ValueError('Invalid Judge artifact: ' + name)
+    return result
+
+
 def _judge_row(folder):
     manifest = _read(folder / 'manifest.json')
     source = Path(manifest['source_run_dir']).resolve()
@@ -52,15 +72,16 @@ def _judge_row(folder):
     if mode not in ('live', 'replay', 'prepare', 'cache_reused'):
         raise ValueError('Unknown Judge execution mode')
     reused = mode != 'live' or manifest.get('cache_reused') is True
-    response = folder / 'response.json'
-    receipt = _read(response) if response.is_file() else {}
+    receipt = _judge_artifact(folder, 'response.json', manifest)
+    failure = _judge_artifact(folder, 'failure.json', manifest)
     # The legacy client returned only OpenAI token fields. New clients persist
     # normalized provider metrics under usage_normalized.
     normalized = receipt.get('usage_normalized')
     if normalized is None:
         normalized = normalize_usage(receipt.get('usage'))
-    failure = folder / 'failure.json'
-    attempted = not reused and (not failure.is_file() or _read(failure).get('stage') != 'prepare')
+    else:
+        validate_normalized_usage(normalized)
+    attempted = not reused and failure.get('stage') != 'prepare'
     summary = dict(aggregate_usage([normalized] if attempted else []), attempts=int(attempted),
                    retry_attempts=0, unknown_usage_attempts=int(attempted and normalized.get('total_tokens') is None))
     row = _row(source, run, condition, reused, manifest['status'], summary, manifest.get('phase_elapsed_seconds'))
@@ -100,8 +121,27 @@ def _groups(rows):
     return result
 
 
+def _interrupted_row(folder, instance, state):
+    path = folder / 'runtime-state.json'
+    checkpoint = _read(path) if path.is_file() else {}
+    if checkpoint and checkpoint.get('instance_id') != instance:
+        raise ValueError('Interrupted run checkpoint identity mismatch')
+    condition = checkpoint.get('condition')
+    key = checkpoint.get('condition_sha256')
+    if condition is not None and (not isinstance(condition, dict) or fingerprint(condition) != key):
+        raise ValueError('Invalid interrupted run condition fingerprint')
+    return {'source_run': str(folder), 'run_id': checkpoint.get('run_id'), 'instance_id': instance,
+            'condition': condition, 'condition_sha256': key if condition is not None else None,
+            'status': 'unfinalized', 'reused': False, 'hard_status': 'not_evaluated', 'resolved': None,
+            'batch_stage': state.get('stage'), 'batch_error': state.get('error_type'),
+            'phase_elapsed_seconds': {'batch': state.get('phase_elapsed_seconds', {})},
+            'usage': {'attempts': None, 'retry_attempts': None, 'unknown_usage_attempts': None,
+                      'known_subtotals': {}, 'totals': dict.fromkeys(METRICS)}}
+
+
 def build_report(*, runs=(), experiments=(), judges=()):
     selected = {(Path(folder).resolve(), False): {} for folder in runs}
+    agent_rows, unattributed = [], []
     for experiment in {Path(p).resolve() for p in experiments}:
         mapping = _read(experiment / 'run-map.json')
         states = _read(experiment / 'progress.json')['states']
@@ -110,14 +150,20 @@ def build_report(*, runs=(), experiments=(), judges=()):
         for instance, ref in mapping.items():
             state = states[instance]
             if ref is None:
-                if (experiment / 'runs' / instance).exists() or state.get('stage') == 'agent_running':
-                    raise ValueError('Unfinalized Agent run has unknown spend: ' + instance)
-                continue
-            folder = Path(ref).resolve()
+                folder = experiment / 'runs' / instance
+                if not (folder / 'run.json').is_file():
+                    if folder.exists() or state.get('stage') == 'agent_running':
+                        incomplete = _interrupted_row(folder, instance, state)
+                        if incomplete['condition'] is None:
+                            unattributed.append(incomplete)
+                        else:
+                            agent_rows.append(incomplete)
+                    continue
+            else:
+                folder = Path(ref).resolve()
             if _read(folder / 'run.json')['instance_id'] != instance:
                 raise ValueError('Batch run map identity mismatch')
             selected[folder, state.get('reused_historical_run') is True] = state
-    agent_rows = []
     for (folder, reused), state in sorted(selected.items()):
         run = _read(folder / 'run.json')
         condition = agent_condition(run)
@@ -128,7 +174,15 @@ def build_report(*, runs=(), experiments=(), judges=()):
         row.update(termination_reason=run.get('termination_reason'), batch_error=state.get('error_type'))
         agent_rows.append(row)
     judge_rows = [_judge_row(folder) for folder in sorted({Path(p).resolve() for p in judges})]
-    return {'version':'cost-report-v1', 'agent':_groups(agent_rows), 'judge':_groups(judge_rows)}
+    groups = _groups(agent_rows)
+    if unattributed:
+        # These attempts may belong to any Agent condition in the input. Keep
+        # each identified group's subtotals visible while its rate is uncertain.
+        for group in groups:
+            group['observed_cost_per_pass_usd'] = None
+            group['cost_per_pass_unavailable_reason'] = 'unfinalized_agent_condition_unknown'
+    return {'version': 'cost-report-v1', 'agent': groups, 'judge': _groups(judge_rows),
+            'unattributed_agent': unattributed}
 
 
 def main():

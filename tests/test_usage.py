@@ -78,6 +78,28 @@ class UsageTests(unittest.TestCase):
         with self.assertRaises(usage.BudgetExhausted):
             ledger.reserve(1, 1, 'b')
 
+    def test_partial_or_disagreeing_billed_subcounts_cannot_release_tokens(self):
+        for raw, accounted in [
+            ({'prompt_tokens':2, 'completion_tokens':1, 'opencode':{'tokens':{'input':5}}}, 100),
+            ({'prompt_tokens':2, 'completion_tokens':1, 'opencode':{'tokens':{'input':120}}}, 121),
+            ({'prompt_tokens':5, 'completion_tokens':1, 'prompt_tokens_details':{'cached_tokens':2},
+              'opencode':{'tokens':{'input':4}}},100),
+            ({'prompt_tokens':20, 'completion_tokens':4, 'prompt_tokens_details':{'cached_tokens':2},
+              'opencode':{'tokens':{'cache_read':3}}},100),
+            ({'prompt_tokens':20, 'completion_tokens':4, 'completion_tokens_details':{'reasoning_tokens':1},
+              'opencode':{'tokens':{'reasoning':3}}},100)
+        ]:
+            with self.subTest(raw=raw):
+                ledger = usage.BudgetLedger(policy(120))
+                ledger.reserve(90,10,'first')
+                ledger.settle('first', raw)
+                summary = ledger.summary()
+                self.assertEqual(summary['accounted_tokens'], accounted)
+                self.assertEqual(summary['unknown_usage_attempts'], 1)
+                self.assertIsNone(summary['totals']['total_tokens'])
+                with self.assertRaises(usage.BudgetExhausted):
+                    ledger.reserve(90,10,'next')
+
     def test_money_requires_model_bound_versioned_upper_rates_and_separate_allowance(self):
         for key in ('max_cost_usd','max_allowance_usd'):
             with self.subTest(key=key), self.assertRaises(ValueError):

@@ -22,7 +22,7 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
-from harness.runtime.usage import BudgetExhausted, BudgetLedger, estimate_request
+from harness.runtime.usage import BudgetExhausted, BudgetLedger, estimate_request, strict_json
 
 
 def _exception_metadata(error):
@@ -179,7 +179,7 @@ class ModelRelay:
                                  response_bytes=len(data), retryable=retryable)
                     if self.ledger is not None:
                         try:
-                            parsed = json.loads(data)
+                            parsed = strict_json(data)
                         except (ValueError, UnicodeError, RecursionError):
                             parsed = None
                         usage = parsed.get('usage') if isinstance(parsed, dict) else None

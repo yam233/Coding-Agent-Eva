@@ -459,7 +459,8 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
 
     def checkpoint(stage):
         value = {'run_id': run_id, 'instance_id': row['instance_id'], 'stage': stage,
-                 'container_id': container_id, 'event_counts': dict(counts), 'updated_at': now()}
+                 'container_id': container_id, 'event_counts': dict(counts), 'updated_at': now(),
+                 'condition': report['condition'], 'condition_sha256': report['condition_sha256']}
         temp = output / 'runtime-state.json.tmp'
         dump(temp, value)
         temp.replace(output / 'runtime-state.json')

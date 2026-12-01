@@ -42,6 +42,15 @@ METRICS = ('input_tokens', 'output_tokens', 'total_tokens', 'cache_read_tokens',
            'list_cost_usd', 'allowance_usd')
 
 
+def _token_floors(billed, prompt, completion, cached, reasoning):
+    # OpenCode's noncached input and cache buckets are disjoint. Missing
+    # buckets contribute nothing to *this lower bound*, never to a settled total.
+    cache_reads = max(cached or 0, billed['cache_read'] or 0)
+    input_floor = sum(billed[k] or 0 for k in ('input', 'cache_write_5m', 'cache_write_1h')) + cache_reads
+    output_floor = max(completion or 0, billed['output'] or 0, reasoning or 0, billed['reasoning'] or 0)
+    return max(prompt or 0, input_floor), output_floor
+
+
 def normalize_usage(response_usage):
     raw = _object(response_usage)
     provider = _object(raw.get('opencode'))
@@ -73,6 +82,11 @@ def normalize_usage(response_usage):
     invalid |= (billed['output'] is not None and completion != billed['output']
                 or cached is not None and prompt is not None and cached + (writes or 0) > prompt
                 or reasoning is not None and completion is not None and reasoning > completion)
+    input_floor, output_floor = _token_floors(billed, prompt, completion, cached, reasoning)
+    invalid |= (prompt is not None and input_floor > prompt
+                or completion is not None and output_floor > completion
+                or billed['cache_read'] is not None and cached != billed['cache_read']
+                or billed['reasoning'] is not None and reasoning != billed['reasoning'])
     complete = prompt is not None and completion is not None and not invalid
     consistent = complete and (total is None or total == prompt + completion)
     amount = _amount(raw.get('cost'))
@@ -88,16 +102,23 @@ def normalize_usage(response_usage):
             'list_cost_usd': _amount(provider.get('list_cost')), 'allowance_usd': _amount(provider.get('allowance'))}
 
 
-def estimate_request(body, output_limit):
-    """Conservative text-only UTF-8 byte estimate, including serialized tools and framing."""
+def strict_json(body):
+    """Read UTF-8 JSON without discarding duplicate members or accepting NaN."""
     def unique_keys(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
-            raise ValueError('Duplicate request parameters')
+            raise ValueError('Duplicate JSON member')
         return result
+
     def nonfinite(_):
-        raise ValueError('Nonfinite request parameter')
-    payload = json.loads(body.decode('utf-8'), object_pairs_hook=unique_keys, parse_constant=nonfinite)
+        raise ValueError('Nonfinite JSON number')
+
+    return json.loads(body.decode('utf-8'), object_pairs_hook=unique_keys, parse_constant=nonfinite)
+
+
+def estimate_request(body, output_limit):
+    """Conservative text-only UTF-8 byte estimate, including serialized tools and framing."""
+    payload = strict_json(body)
     fields = {'model', 'temperature', 'stream', 'messages', 'tools', 'tool_choice',
               'parallel_tool_calls', 'max_tokens', 'max_completion_tokens', 'n', 'top_p',
               'stop', 'presence_penalty', 'frequency_penalty', 'seed', 'reasoning_effort',
@@ -150,6 +171,20 @@ def validate_budget(config, model=None):
                 or any(_amount(card[k]) is None for k in names)
                 or any(_amount(config['max_' + k + '_usd']) is None for k in caps)):
             raise ValueError('Monetary caps require a matching versioned upper-bound rate card')
+
+
+def validate_normalized_usage(value):
+    if not isinstance(value, dict):
+        raise ValueError('Invalid normalized usage object')
+    for key in (*METRICS, 'reported_total_tokens'):
+        number = value.get(key)
+        validate = _amount if key.endswith('_usd') else _count
+        if number is not None and validate(number) is None:
+            raise ValueError('Invalid normalized usage metric: ' + key)
+    billed = value.get('billed_tokens', {})
+    if (not isinstance(billed, dict)
+            or any(n is not None and _count(n) is None for n in billed.values())):
+        raise ValueError('Invalid normalized billed token counts')
 
 
 def aggregate_usage(usages):
@@ -219,13 +254,9 @@ class BudgetLedger:
                 raise ValueError('Attempt already settled')
             reserved = entry['input'] + entry['output']
             total = normalized['total_tokens']
-            billed = normalized['billed_tokens']
-            billed_input_floor = sum(billed[key] or 0 for key in
-                                     ('input', 'cache_read', 'cache_write_5m', 'cache_write_1h'))
-            input_floor = max(normalized['input_tokens'] or 0, billed_input_floor,
-                              normalized['cache_read_tokens'] or 0)
-            output_floor = max(normalized['output_tokens'] or 0, billed['output'] or 0,
-                               normalized['reasoning_tokens'] or 0, billed['reasoning'] or 0)
+            input_floor, output_floor = _token_floors(normalized['billed_tokens'], normalized['input_tokens'],
+                                                      normalized['output_tokens'], normalized['cache_read_tokens'],
+                                                      normalized['reasoning_tokens'])
             observed_floor = max(normalized['reported_total_tokens'] or 0, input_floor + output_floor)
             actual = max(total if total is not None else reserved, observed_floor)
             if input_floor > entry['input'] or output_floor > entry['output'] or observed_floor > reserved:

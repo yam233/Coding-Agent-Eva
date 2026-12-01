@@ -198,6 +198,17 @@ class ModelRelayTests(unittest.TestCase):
             self.assertEqual(self.call(relay,body)[0],400)
         self.assertEqual(self.requests, [])
 
+    def test_ambiguous_receipt_cannot_refund_a_reservation(self):
+        self.response = b'{"usage":{"prompt_tokens":300,"prompt_tokens":0,"completion_tokens":0,"cost":0}}'
+        with self.budget_relay(7000) as relay:
+            self.assertEqual(self.budget_request(relay)[0], 200)
+            self.assertEqual(self.budget_request(relay)[0], 403)
+        self.assertEqual(len(self.requests), 1)
+        summary = json.loads((self.root / 'usage-summary.json').read_text())
+        self.assertEqual(summary['unknown_usage_attempts'], 1)
+        self.assertGreater(summary['accounted_tokens'], 4096)
+        self.assertIsNone(summary['totals']['observed_cost_usd'])
+
     def test_duplicate_request_keys_and_utf16_not_forwarded_by_bounded_relay(self):
         with self.budget_relay(10000) as relay:
             base = '{"model":"deepseek-v4.1-flash","temperature":0,"messages":[{"role":"user","content":"x"}]'

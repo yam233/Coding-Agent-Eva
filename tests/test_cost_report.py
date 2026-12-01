@@ -80,3 +80,79 @@ class CostReportTests(unittest.TestCase):
         self.assertEqual(group['observed_cost_per_pass_usd'],0.25)
         self.assertEqual(group['reused_references'],2)
         self.assertEqual(result['agent'][0]['observed_cost_per_pass_usd'],1)
+
+    @patch('harness.cost_report.load_hard_grade',return_value={'status':'resolved','resolved':True})
+    def test_interrupted_batch_preserves_completed_and_unknown_condition_rows(self, _hard):
+        complete = self.run_fixture('r1','a',[4])
+        interrupted = self.root / 'runs' / 'b'
+        interrupted.mkdir(parents=True)
+        (self.root/'run-map.json').write_text(json.dumps({'a':str(complete),'b':None,'c':None}))
+        states = {'a':{'stage':'completed'},'b':{'stage':'needs_investigation'},'c':{'stage':'pending'}}
+        (self.root/'progress.json').write_text(json.dumps({'states':states}))
+        result = cost_report.build_report(experiments=[self.root])
+        group, = result['agent']
+        self.assertEqual(group['distinct_resolved'],1)
+        self.assertEqual(group['known_subtotals']['observed_cost_usd'],4)
+        self.assertIsNone(group['observed_cost_per_pass_usd'])
+        unknown, = result['unattributed_agent']
+        self.assertEqual(unknown['instance_id'],'b')
+        self.assertIsNone(unknown['condition_sha256'])
+        self.assertIsNone(unknown['usage']['totals']['observed_cost_usd'])
+
+    @patch('harness.cost_report.load_hard_grade',return_value={'status':'resolved','resolved':True})
+    def test_interrupted_run_with_bound_condition_joins_matching_group(self, _hard):
+        complete = self.run_fixture('r1','a',[4])
+        interrupted = self.root / 'runs' / 'b'
+        interrupted.mkdir(parents=True)
+        condition = cost_report.agent_condition(json.loads((complete/'run.json').read_text()))
+        checkpoint = {'run_id':'unfinished','instance_id':'b','condition':condition,
+                      'condition_sha256':cost_report.fingerprint(condition)}
+        (interrupted/'runtime-state.json').write_text(json.dumps(checkpoint))
+        (self.root/'run-map.json').write_text(json.dumps({'a':str(complete),'b':None}))
+        (self.root/'progress.json').write_text(json.dumps({'states':{'a':{'stage':'completed'},
+                                                                     'b':{'stage':'agent_running'}}}))
+        result = cost_report.build_report(experiments=[self.root])
+        self.assertEqual(result['unattributed_agent'],[])
+        group, = result['agent']
+        self.assertEqual((group['runs'], group['distinct_resolved']),(2,1))
+        self.assertEqual(group['known_subtotals']['observed_cost_usd'],4)
+        self.assertIsNone(group['totals']['observed_cost_usd'])
+        self.assertIsNone(group['observed_cost_per_pass_usd'])
+
+    def judge_receipt(self, response, failure=None):
+        folder = self.root/'judge'
+        folder.mkdir(exist_ok=True)
+        run = self.root/'r1'
+        manifest = {'mode':'live','source_run_dir':str(run),'identity':{'run_id':'r1','instance_id':'a'},
+                    'model_id':'judge','status':'scored_candidate','files_sha256':{}}
+        for name, value in [('response.json',response), ('failure.json',failure)]:
+            if value is not None:
+                raw = json.dumps(value).encode()
+                (folder/name).write_bytes(raw)
+                manifest['files_sha256'][name] = hashlib.sha256(raw).hexdigest()
+        (folder/'manifest.json').write_text(json.dumps(manifest))
+        return folder
+
+    def test_judge_rejects_changed_missing_and_unbound_receipts(self):
+        self.run_fixture('r1','a',[1])
+        for name, operation in [('response.json','change'),('failure.json','change'),('response.json','remove'),
+                                ('failure.json','remove'),('failure.json','add')]:
+            with self.subTest(name=name, operation=operation):
+                folder = self.judge_receipt({'usage':{'cost':1}}, None if operation=='add' else {'stage':'model_request'})
+                target = folder/name
+                if operation == 'remove':
+                    target.unlink()
+                else:
+                    target.write_text(json.dumps({'stage':'prepare','usage':{'cost':0}}))
+                with self.assertRaisesRegex(ValueError,'Judge artifact'):
+                    cost_report.build_report(judges=[folder])
+
+    def test_invalid_normalized_judge_numbers_do_not_enter_aggregates(self):
+        self.run_fixture('r1','a',[1])
+        for key,value in [('observed_cost_usd',-1), ('observed_cost_usd', True), ('allowance_usd',float('nan')),
+                          ('estimated_cost_usd',float('inf')),('input_tokens',1.5),('total_tokens','20'),
+                          ('billed_tokens',{'input':-1})]:
+            with self.subTest(key=key, value=value):
+                folder = self.judge_receipt({'usage_normalized':{key:value}})
+                with self.assertRaises(ValueError):
+                    cost_report.build_report(judges=[folder])
