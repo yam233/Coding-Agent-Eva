@@ -64,6 +64,19 @@ class RunGoldTaskTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'coordinator'):
                 self.api.load_task(path, Path(td) / 'run', expected_sha256=expected)
 
+    def test_interrupted_final_record_publication_exposes_only_complete_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            final = Path(td) / 'run.json'
+            def interrupt_write(path, _value):
+                path.write_text('{"run_id":')
+                self.assertFalse(final.exists())
+                raise OSError('simulated interruption')
+            with patch.object(self.api, 'dump', side_effect=interrupt_write), self.assertRaises(OSError):
+                self.api.atomic_dump(final, {'run_id':'example'})
+            self.assertFalse(final.exists())
+            self.api.atomic_dump(final, {'run_id':'example'})
+            self.assertEqual(json.loads(final.read_text()), {'run_id':'example'})
+
     def test_load_only_selected_immutable_four_field_input(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); path = root / 'cfg.json'; path.write_text(json.dumps(config()))

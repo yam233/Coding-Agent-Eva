@@ -53,6 +53,17 @@ def dump(path, value):
     Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
+def atomic_dump(path, value):
+    # The runner owns this directory. Readers use the final name as their
+    # completion signal, so publish it only after the entire file is closed.
+    temp = path.with_suffix(path.suffix + '.tmp')
+    try:
+        dump(temp, value)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def load_task(config_path, output, expected_sha256=None):
     config_path, output = Path(config_path).resolve(), Path(output).resolve()
     if output.exists():
@@ -461,9 +472,7 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
         value = {'run_id': run_id, 'instance_id': row['instance_id'], 'stage': stage,
                  'container_id': container_id, 'event_counts': dict(counts), 'updated_at': now(),
                  'condition': report['condition'], 'condition_sha256': report['condition_sha256']}
-        temp = output / 'runtime-state.json.tmp'
-        dump(temp, value)
-        temp.replace(output / 'runtime-state.json')
+        atomic_dump(output / 'runtime-state.json', value)
 
     def cancelled(signum, frame):
         report['termination_reason'] = 'CoordinatorCancellation'
@@ -657,7 +666,7 @@ def execute(config_path, output, model_alias='flash', expected_sha256=None):
         changed = [p for p, wanted in sources.items() if not Path(p).is_file() or sha(Path(p).read_bytes()) != wanted]
         if changed:
             report['status'] = 'failed'; report['source_change_detected'] = changed
-        dump(output / 'run.json', redact(report, secret_values))
+        atomic_dump(output / 'run.json', redact(report, secret_values))
         checkpoint('finalized')
     return report
 

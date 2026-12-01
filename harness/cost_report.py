@@ -139,8 +139,29 @@ def _interrupted_row(folder, instance, state):
                       'known_subtotals': {}, 'totals': dict.fromkeys(METRICS)}}
 
 
+def _run_record(folder, *, unpublished=False):
+    path = folder / 'run.json'
+    raw = None
+    try:
+        raw = path.read_bytes()
+        run = json.loads(raw)
+        if not isinstance(run, dict) or any(not isinstance(run.get(key), str) or not run[key]
+                                            for key in ('instance_id', 'run_id', 'status')):
+            raise ValueError('Incomplete final run metadata')
+        return run, None
+    except (OSError, ValueError, RecursionError) as error:
+        if not unpublished:
+            raise
+        diagnostic = {'path': str(path), 'type': type(error).__name__}
+        if raw is not None:
+            diagnostic['sha256'] = hashlib.sha256(raw).hexdigest()
+            diagnostic['bytes'] = len(raw)
+        return None, diagnostic
+
+
 def build_report(*, runs=(), experiments=(), judges=()):
-    selected = {(Path(folder).resolve(), False): {} for folder in runs}
+    selected = {(folder, False): ({}, _run_record(folder)[0])
+                for folder in {Path(p).resolve() for p in runs}}
     agent_rows, unattributed = [], []
     for experiment in {Path(p).resolve() for p in experiments}:
         mapping = _read(experiment / 'run-map.json')
@@ -149,23 +170,22 @@ def build_report(*, runs=(), experiments=(), judges=()):
             raise ValueError('Batch case state and run map disagree')
         for instance, ref in mapping.items():
             state = states[instance]
-            if ref is None:
-                folder = experiment / 'runs' / instance
-                if not (folder / 'run.json').is_file():
-                    if folder.exists() or state.get('stage') == 'agent_running':
-                        incomplete = _interrupted_row(folder, instance, state)
-                        if incomplete['condition'] is None:
-                            unattributed.append(incomplete)
-                        else:
-                            agent_rows.append(incomplete)
-                    continue
-            else:
-                folder = Path(ref).resolve()
-            if _read(folder / 'run.json')['instance_id'] != instance:
+            folder = experiment / 'runs' / instance if ref is None else Path(ref).resolve()
+            if ref is None and not folder.exists() and state.get('stage') != 'agent_running':
+                continue
+            run, error = _run_record(folder, unpublished=ref is None)
+            if error is not None:
+                incomplete = _interrupted_row(folder, instance, state)
+                incomplete['final_record_error'] = error
+                if incomplete['condition'] is None:
+                    unattributed.append(incomplete)
+                else:
+                    agent_rows.append(incomplete)
+                continue
+            if run['instance_id'] != instance:
                 raise ValueError('Batch run map identity mismatch')
-            selected[folder, state.get('reused_historical_run') is True] = state
-    for (folder, reused), state in sorted(selected.items()):
-        run = _read(folder / 'run.json')
+            selected[folder, state.get('reused_historical_run') is True] = state, run
+    for (folder, reused), (state, run) in sorted(selected.items()):
         condition = agent_condition(run)
         if run.get('condition_sha256', fingerprint(condition)) != fingerprint(condition):
             raise ValueError('Agent condition differs from recorded fingerprint')

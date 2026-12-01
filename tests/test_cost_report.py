@@ -119,6 +119,33 @@ class CostReportTests(unittest.TestCase):
         self.assertIsNone(group['totals']['observed_cost_usd'])
         self.assertIsNone(group['observed_cost_per_pass_usd'])
 
+    @patch('harness.cost_report.load_hard_grade',return_value={'status':'resolved','resolved':True})
+    def test_partial_unpublished_final_record_preserves_other_runs_and_reports_evidence(self, _hard):
+        complete = self.run_fixture('r1','a',[4])
+        unfinished = self.root/'runs'/'b'
+        unfinished.mkdir(parents=True)
+        final_record = unfinished/'run.json'
+        (self.root/'progress.json').write_text(json.dumps({'states':{
+            'a':{'stage':'completed'}, 'b':{'stage':'agent_running'}}}))
+        for partial in (b'', b'{"instance_id":"b",', b'{}'):
+            with self.subTest(partial=partial):
+                final_record.write_bytes(partial)
+                (self.root/'run-map.json').write_text(json.dumps({'a':str(complete),'b':None}))
+                result = cost_report.build_report(experiments=[self.root])
+                group, = result['agent']
+                self.assertEqual(group['known_subtotals']['observed_cost_usd'],4)
+                self.assertIsNone(group['observed_cost_per_pass_usd'])
+                unknown, = result['unattributed_agent']
+                self.assertEqual(unknown['instance_id'],'b')
+                self.assertIsNone(unknown['usage']['totals']['observed_cost_usd'])
+                diagnostic = unknown['final_record_error']
+                self.assertEqual(diagnostic['path'],str(final_record.resolve()))
+                self.assertEqual(diagnostic['sha256'],hashlib.sha256(partial).hexdigest())
+
+                (self.root/'run-map.json').write_text(json.dumps({'a':str(complete),'b':str(unfinished)}))
+                with self.assertRaises(ValueError):
+                    cost_report.build_report(experiments=[self.root])
+
     def judge_receipt(self, response, failure=None):
         folder = self.root/'judge'
         folder.mkdir(exist_ok=True)
