@@ -167,3 +167,72 @@ class ConciseJudgeTests(unittest.TestCase):
             m = judge_run.run(self.run_dir, self.root/name, self.config, response_path=source)
             self.assertEqual(m['status'], 'needs_review')
             self.assertFalse((self.root/name/'response.json').exists())
+
+    def test_replay_artifacts_only_publish_strict_bare_v1_or_sanitized_envelopes(self):
+        private = 'fixture-private-response-marker'
+        bad_review = test_judge_run.reply()
+        bad_review['dimensions']['planning']['reasoning_content'] = private
+        provider = {'choices': [{'finish_reason': 'stop', 'message': {
+            'content': json.dumps(test_judge_run.reply()), 'reasoning_content': private}}]}
+        for version, config in (('v1', judge_run.CONFIG_PATH), ('v2', self.config)):
+            for kind, incoming in (
+                    ('unknown', {'analysis': private}),
+                    ('provider', provider),
+                    ('private-review', bad_review),
+                    ('model', {'content': 'public answer', 'model': {'analysis': private}, 'finish_reason': 'length'}),
+                    ('truncated', {'content': 'permitted excerpt', 'model': 'fixture', 'finish_reason': 'length',
+                                   'reasoning_content': private, 'usage': {'prompt_tokens': 10, 'completion_tokens': 5}})):
+                with self.subTest(version=version, kind=kind):
+                    source = self.root / f'{version}-{kind}.json'
+                    out = self.root / f'{version}-{kind}'
+                    write_json(source, incoming)
+                    manifest = judge_run.run(self.run_dir, out, config, response_path=source)
+                    self.assertEqual(manifest['status'], 'needs_review')
+                    self.assertFalse((out/'review.json').exists())
+                    self.assertFalse(any(private.encode() in f.read_bytes() for f in out.rglob('*') if f.is_file()))
+                    if kind == 'truncated':
+                        response = json.loads((out/'response.json').read_text())
+                        self.assertEqual((response['content'], response['finish_reason']), ('permitted excerpt','length'))
+                        self.assertEqual(response['usage_normalized']['total_tokens'], 15)
+                    elif kind == 'model':
+                        self.assertIsNone(manifest['returned_model'])
+        valid = self.root/'bare.json'
+        write_json(valid, test_judge_run.reply())
+        self.assertEqual(judge_run.run(self.run_dir, self.root/'bare-v1', response_path=valid)['status'], 'scored_candidate')
+        self.assertEqual(judge_run.run(self.run_dir, self.root/'bare-v2', self.config, response_path=valid)['status'], 'needs_review')
+        self.assertFalse((self.root/'bare-v2/response.json').exists())
+
+    def test_sanitized_mixed_observation_reports_clip_and_accepts_incomplete_review(self):
+        events = json_lines(self.run_dir/'events.jsonl')
+        events[1]['tool_name'] = events[0]['tool_name'] = 'file_editor'
+        events[1]['observation'] = {'kind': 'FileEditorObservation', 'content': [
+            {'type': 'thinking', 'thinking': 'private observation'},
+            {'type': 'text', 'text': '[output truncated]'}]}
+        write_lines(self.run_dir/'events.jsonl', events)
+        manifest, request = self.prepare('mixed', self.config)
+        self.assertEqual(manifest['status'], 'needs_review')
+        self.assertIn('explicit_output_truncation:o1', request['projection']['issues'])
+        self.assertNotIn('private observation', request['messages'][1]['content'])
+        incomplete = test_judge_run.reply()
+        incomplete['trace_assessment']['complete_for_scoring'] = False
+        result = self.replay('mixed-replay', incomplete)
+        self.assertEqual(result['status'], 'needs_review')
+        self.assertTrue((self.root/'mixed-replay/review.json').is_file())
+        self.assertIsNone(json.loads((self.root/'mixed-replay/score.json').read_text())['composite_score'])
+
+    def test_wire_only_context_limit_preserves_existing_projection_omissions(self):
+        events = json_lines(self.run_dir/'events.jsonl')
+        events[1]['observation']['content'][0]['text'] = '界'*4000
+        write_lines(self.run_dir/'events.jsonl', events)
+        _, reference = self.prepare('wire-reference', self.config)
+        cfg = judge_client.load_config(self.config)
+        cfg['max_input_bytes'] = reference['input_bytes']
+        config_path = self.root/'wire-limit.json'
+        write_json(config_path, cfg)
+        m, request = self.prepare('wire-overflow', config_path)
+        self.assertIsNone(m['cache_key'])
+        failure = json.loads((self.root/'wire-overflow/failure.json').read_text())
+        self.assertGreater(failure['input_bytes'], request['input_bytes'])
+        self.assertEqual(failure['max_input_bytes'], request['input_bytes'])
+        self.assertEqual(failure['observation_omissions'], request['projection']['observation_omissions'])
+        self.assertEqual(failure['projection_issues'], request['projection']['issues'])

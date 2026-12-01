@@ -13,7 +13,7 @@ dimensions 恰含 planning、tool_use、debugging、context_management。每维=
 attribution={rationale,status,items:[{tag,role,rationale,evidence}]}。resolved 用 not_applicable 与空列表。失败或中断须 reviewed，仅列有证主因 primary 和必要次因 contributing。原因不明用独立 unknown 并说明缺口。归因证据引用事件或 {source:run|hard,pointer,supports} 的公开 JSON 指针。'''
 
 SCHEMA = 'coding-judge-visible-review-v1'
-PROJECTION_V2 = 'observable-v2-utf8-excerpts-v1'
+PROJECTION_V2 = 'observable-v2-utf8-excerpts-v2'
 
 
 def _excerpt(value, path, event_id, limits, records):
@@ -38,10 +38,18 @@ def _projection(events, terminal, limits):
         payload = event.get('observation')
         content = payload.get('content') if isinstance(payload, dict) else None
         path = f'/events/{index}/observation/content'
+        # Inspect sanitized visible text before excerpting can hide an SDK clip notice.
         if isinstance(content, str):
-            # The legacy SDK gap detector handles a list of native text parts.
-            issues = judge_prompt._output_gaps(dict(event, observation=dict(payload, content=[{'type': 'text', 'text': content}])))
-            projection['issues'].extend(issues)
+            text_parts = [{'type': 'text', 'text': content}]
+        elif isinstance(content, list):
+            text_parts = [part for part in content if isinstance(part, dict)
+                          and part.get('type') == 'text' and isinstance(part.get('text'), str)]
+        else:
+            text_parts = []
+        if text_parts:
+            visible_event = dict(event, observation=dict(payload, content=text_parts))
+            projection['issues'].extend(judge_prompt._output_gaps(visible_event))
+        if isinstance(content, str):
             payload['content'] = _excerpt(content, path, event_id, limits, records)
         elif isinstance(content, list) and content:
             # Sanitization removes private reasoning blocks and nulls. Omission

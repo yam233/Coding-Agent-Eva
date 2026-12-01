@@ -129,6 +129,12 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
     legacy_bare = False
     replay_kind = None
 
+    def parse_review(content):
+        return version.parse(content, identity=evidence['identity'], hard=evidence['sources']['hard'],
+                             trace=evidence['trace'], rubric=rubric, sources=evidence['sources'],
+                             model_id=config['model_id'], reviewed_at=now(),
+                             request=request, events=events, terminal=terminal)
+
     def check_evidence():
         _check(sources)
         # An official report can appear after preparation. Files absent from the
@@ -209,21 +215,29 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                         raise ValueError('Replay source changed')
                     replay_kind = binding['kind']
                     imported = strict_json(response_bytes)
-                    legacy_bare = not version.concise and isinstance(imported, dict) and 'content' not in imported
-                    response = imported if isinstance(imported, dict) and 'content' in imported else {
-                        'content': json.dumps(imported, ensure_ascii=False),
-                        'model': config['model_id'], 'usage': None}
+                    if isinstance(imported, dict) and 'content' in imported:
+                        incoming = imported
+                    elif (not version.concise and isinstance(imported, dict)
+                          and set(imported) == {'trace_assessment', 'dimensions', 'attribution'}):
+                        # Bare v1 has no designated visible-text field. Validate every nested
+                        # field before the review becomes eligible for public response storage.
+                        content = json.dumps(imported, ensure_ascii=False)
+                        review = parse_review(content)
+                        incoming = {'content': content, 'model': config['model_id']}
+                        legacy_bare = True
+                    else:
+                        raise ValueError('Expected a public Judge response envelope or strict bare v1 review')
                 else:
                     entry_path = stack.enter_context(cache.locked(cache_dir, key))
                     admission.check(run_dir, config_path, key)
                     check_evidence()
                     entry = None if fresh_candidate else cache.read(entry_path, key)
                     if entry is not None:
-                        mode, origin, response = 'cache_reused', entry['origin'], entry['response']
+                        mode, origin, incoming = 'cache_reused', entry['origin'], entry['response']
                     else:
                         stage = 'before_transport'
                         try:
-                            response = request_completion(request['messages'], config, before_send=before_send)
+                            incoming = request_completion(request['messages'], config, before_send=before_send)
                         except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
                             if attempt is not None:
                                 receipt = getattr(exc, 'receipt', {})
@@ -235,7 +249,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                         if attempt_id is None:
                             raise RuntimeError('Missing paid transport admission')
                 stage = 'response_validation'
-                response = visible_response(response)
+                response = visible_response(incoming)
                 if mode == 'live':
                     attempts.settle(attempt, response['usage_normalized'])
                     origin = {'mode': 'live', 'purpose': purpose, 'cache_key': key, 'attempt_id': attempt_id,
@@ -245,10 +259,8 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                 dump(staging / 'response.json', response)
                 if response['finish_reason'] != 'stop' and not legacy_bare:
                     raise ValueError('Incomplete Judge response')
-                review = version.parse(response['content'], identity=evidence['identity'],
-                    hard=evidence['sources']['hard'], trace=evidence['trace'], rubric=rubric,
-                    sources=evidence['sources'], model_id=config['model_id'], reviewed_at=now(),
-                    request=request, events=events, terminal=terminal)
+                if not legacy_bare:
+                    review = parse_review(response['content'])
                 if request['projection']['needs_review'] and review['trace_assessment']['complete_for_scoring']:
                     review = None
                     raise ValueError('Known projection gaps cannot be declared complete')
@@ -260,11 +272,17 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
             failure = {'stage': stage, 'type': type(exc).__name__, 'scores_imputed': False}
             if isinstance(exc, JudgeInputLimit):
                 failure.update(exc.details)
+                if request is not None:
+                    # Canonical messages fit; the additional wire envelope crossed the limit.
+                    projection = request['projection']
+                    failure.update(projection_issues=projection['issues'],
+                                   observation_omissions=projection.get('observation_omissions', []))
             if type(getattr(exc, 'status_code', None)) is int:
                 failure['status_code'] = exc.status_code
             failed_receipt = getattr(exc, 'receipt', None)
             if attempt_id and failed_receipt:
-                dump(staging / 'response.json', failed_receipt)
+                response = visible_response(failed_receipt)
+                dump(staging / 'response.json', response)
             dump(staging / 'failure.json', failure)
         status = 'request_prepared' if not execute else 'scored_candidate'
         if failure or (request and request['projection']['needs_review']) or (review and (review['trace_assessment']['complete_for_scoring'] is not True
