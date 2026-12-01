@@ -1,5 +1,7 @@
 # SWE-bench 单条任务流程
 
+> 本文保留历史实验与旧模块名称。当前入口见 [结构迁移说明](harness-layout-migration.md)；旧实验基线不可用新布局直接续写。
+
 本项目首版联调集是 `data/processed/smoke-v1/` 的两条确定性白名单记录，先运行 `sympy__sympy-20590`，保留 `django__django-11099` 作为第二条。SymPy 是 [SWE-bench 官方安装示例](https://github.com/SWE-bench/SWE-bench)；这不是官方难度标签，也不用于推断全集分数。
 
 ## 本次固定运行环境

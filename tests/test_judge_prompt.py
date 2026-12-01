@@ -6,8 +6,8 @@ import importlib.util
 import json
 import unittest
 
-from harness.coding_rubric import DIMENSIONS, load_rubric
-from harness.trace_evidence import analyze_trace
+from harness.grading.coding_rubric import DIMENSIONS, load_rubric
+from harness.common.trace_evidence import analyze_trace
 
 
 def fixture():
@@ -44,8 +44,8 @@ def response():
 
 class JudgePromptTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.judge_prompt'), 'Judge prompt boundary must exist')
-        self.api = importlib.import_module('harness.judge_prompt')
+        self.assertIsNotNone(importlib.util.find_spec('harness.grading.judge.judge_prompt'), 'Judge prompt boundary must exist')
+        self.api = importlib.import_module('harness.grading.judge.judge_prompt')
         self.events, self.identity, self.hard, self.run = fixture()
         self.rubric = load_rubric()
 

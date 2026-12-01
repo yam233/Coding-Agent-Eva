@@ -11,19 +11,19 @@ import shutil
 import tempfile
 from zoneinfo import ZoneInfo
 
-from harness.coding_rubric import load_rubric
-from harness.gold_workflow import (_bind_run, _bytes, _check_sources, _child, _context,
+from harness.grading.coding_rubric import load_rubric
+from harness.gold.gold_workflow import (_bind_run, _bytes, _check_sources, _child, _context,
     _merge_analysis_sources, _output, prepare as prepare_forms)
-from harness.judge_prompt import _project
-from harness.openhands_config import ROOT
-from harness.prepare_gold import OUTPUT
-from harness.score_run import build as analyze_run, object_digest
-from harness.specialty_artifacts import digest, dump_json, file_hashes
-from harness.swebench_artifacts import agent_input
+from harness.grading.judge.judge_prompt import _project
+from harness.common.paths import ROOT
+from harness.datasets.prepare_gold import OUTPUT
+from harness.grading.score_run import build as analyze_run, object_digest
+from harness.specialty.specialty_artifacts import digest, dump_json, file_hashes
+from harness.common.swebench_artifacts import agent_input
 
 VERSION = 'coding-human-round-a-materials-v1'
-JS_PATH = Path(__file__).with_name('round_a_page.js')
-HTML_PATH = Path(__file__).with_name('round_a_page.html')
+JS_PATH = ROOT / 'harness/assets/round_a_page.js'
+HTML_PATH = ROOT / 'harness/assets/round_a_page.html'
 
 
 def _unique(pairs):
@@ -72,7 +72,7 @@ def build(run_map_path, output, candidates=OUTPUT):
     if any(value is not None and (not isinstance(value, str) or not value.strip()) for value in mapping.values()):
         raise ValueError('Run map values must be real directories or null')
     output = _output(output, protected=[candidates, *(v for v in mapping.values() if v)])
-    for path in (Path(__file__), JS_PATH, HTML_PATH, ROOT / 'harness/judge_prompt.py'):
+    for path in (Path(__file__), JS_PATH, HTML_PATH, ROOT / 'harness/grading/judge/judge_prompt.py'):
         _bytes(path, sources)
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.round-a-materials-', dir=output.parent))

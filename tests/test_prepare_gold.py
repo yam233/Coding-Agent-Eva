@@ -5,15 +5,15 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from harness.openhands_config import ROOT
+from harness.common.paths import ROOT
 
 TEMPLATE = '# Version\n\n## 衍生数据集清单\n\nOLD\n\n## 实验记录索引\n\n## 版本变更日志\n'
 
 
 class PrepareGoldTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.prepare_gold'))
-        self.api = importlib.import_module('harness.prepare_gold')
+        self.assertIsNotNone(importlib.util.find_spec('harness.datasets.prepare_gold'))
+        self.api = importlib.import_module('harness.datasets.prepare_gold')
 
     def test_build_preserves_rows_and_truthfully_reports_missing_runs(self):
         with tempfile.TemporaryDirectory() as td:

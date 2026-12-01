@@ -23,8 +23,8 @@ def fixture():
 
 class SpecialtyArtifactsTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.specialty_artifacts'))
-        self.api = importlib.import_module('harness.specialty_artifacts')
+        self.assertIsNotNone(importlib.util.find_spec('harness.specialty.specialty_artifacts'))
+        self.api = importlib.import_module('harness.specialty.specialty_artifacts')
 
     def test_author_selfcheck_distinguishes_broken_and_repaired(self):
         result = self.api.selfcheck_case(fixture())

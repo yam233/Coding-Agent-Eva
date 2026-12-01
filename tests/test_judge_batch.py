@@ -9,13 +9,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from harness.openhands_config import ROOT
+from harness.common.paths import ROOT
 
 
 class JudgeBatchTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.judge_batch'))
-        self.api = importlib.import_module('harness.judge_batch')
+        self.assertIsNotNone(importlib.util.find_spec('harness.grading.judge.judge_batch'))
+        self.api = importlib.import_module('harness.grading.judge.judge_batch')
         self.calls = []
 
     def fixture(self, root, instance_id, directory=None):
@@ -46,7 +46,7 @@ class JudgeBatchTests(unittest.TestCase):
             root = Path(td)
             mapping = self.mapping(root, {name: str(self.fixture(root, name)) for name in ('review', 'success', 'failure')} | {'pending': None})
             output = root / 'batch'
-            with patch('harness.judge_batch.judge_run.run', side_effect=self.runner):
+            with patch('harness.grading.judge.judge_batch.judge_run.run', side_effect=self.runner):
                 manifest = self.api.build(mapping, output, grade_if_missing=True)
             self.assertEqual([call[0] for call in self.calls], ['failure', 'review', 'success'])
             self.assertTrue(all(call[2] for call in self.calls))
@@ -65,7 +65,7 @@ class JudgeBatchTests(unittest.TestCase):
         for items in ({}, {'waiting': None}):
             with self.subTest(items=items), tempfile.TemporaryDirectory() as td:
                 root = Path(td); mapping = self.mapping(root, items)
-                with patch('harness.judge_batch.judge_run.run') as runner:
+                with patch('harness.grading.judge.judge_batch.judge_run.run') as runner:
                     result = self.api.build(mapping, root / 'batch')
                 runner.assert_not_called()
                 self.assertEqual(result['counts']['attempted'], 0)
@@ -82,8 +82,8 @@ class JudgeBatchTests(unittest.TestCase):
                     self.api.judge_run._grade(Path(run_dir), {'status': 'patch_exported', 'config': {}})
                 return self.runner(run_dir, output, config_path, grade_if_missing)
             error = subprocess.TimeoutExpired(['grader'], 600, output='SECRET_PROVIDER_BODY')
-            with patch('harness.judge_batch.judge_run.run', side_effect=runner), \
-                    patch('harness.judge_run.subprocess.run', side_effect=error):
+            with patch('harness.grading.judge.judge_batch.judge_run.run', side_effect=runner), \
+                    patch('harness.grading.judge.judge_run.subprocess.run', side_effect=error):
                 result = self.api.build(mapping, root / 'batch', grade_if_missing=True)
             self.assertEqual(result['counts']['scored_candidate'], 2)
             self.assertEqual(result['counts']['failed'], 1)
@@ -97,7 +97,7 @@ class JudgeBatchTests(unittest.TestCase):
             wrong = self.fixture(root, 'actual', 'mismatch')
             valid = self.fixture(root, 'valid')
             mapping = self.mapping(root, {'expected': str(wrong), 'missing': str(root / 'missing'), 'valid': str(valid)})
-            with patch('harness.judge_batch.judge_run.run', side_effect=self.runner):
+            with patch('harness.grading.judge.judge_batch.judge_run.run', side_effect=self.runner):
                 self.api.build(mapping, root / 'batch')
             report = json.loads((root / 'batch/batch-report.json').read_text())
             self.assertEqual(report['counts']['failed'], 2)
@@ -111,7 +111,7 @@ class JudgeBatchTests(unittest.TestCase):
             first = self.fixture(root, 'a-first')
             last = self.fixture(root, 'z-last')
             mapping = self.mapping(root, {'a-first': str(first), 'z-last': str(last)})
-            with patch('harness.judge_batch.judge_run.run') as runner:
+            with patch('harness.grading.judge.judge_batch.judge_run.run') as runner:
                 with self.assertRaises(ValueError):
                     self.api.build(mapping, last / 'nested-output')
             runner.assert_not_called()
@@ -136,7 +136,7 @@ class JudgeBatchTests(unittest.TestCase):
                     path = mapping if mutate == 'map' else config
                     path.write_text(path.read_text() + '\n')
                     return result
-                with patch('harness.judge_batch.judge_run.run', side_effect=changed):
+                with patch('harness.grading.judge.judge_batch.judge_run.run', side_effect=changed):
                     with self.assertRaisesRegex(ValueError, 'changed'):
                         self.api.build(mapping, root / 'batch', config)
                 self.assertFalse((root / 'batch').exists())
@@ -146,7 +146,7 @@ class JudgeBatchTests(unittest.TestCase):
             root = Path(td); instance_id = '../../path-escape'
             run = self.fixture(root, instance_id, 'safe-run-directory')
             mapping = self.mapping(root, {instance_id: str(run)})
-            with patch('harness.judge_batch.judge_run.run', side_effect=self.runner):
+            with patch('harness.grading.judge.judge_batch.judge_run.run', side_effect=self.runner):
                 self.api.build(mapping, root / 'batch')
             self.assertRegex(self.calls[0][1], r'^\d{4}$')
             judged = json.loads((root / 'batch/judge-map.json').read_text())
@@ -160,7 +160,7 @@ class JudgeBatchTests(unittest.TestCase):
                 result = self.runner(*args, **kwargs)
                 result['identity']['instance_id'] = 'other'
                 return result
-            with patch('harness.judge_batch.judge_run.run', side_effect=wrong):
+            with patch('harness.grading.judge.judge_batch.judge_run.run', side_effect=wrong):
                 manifest = self.api.build(mapping, root / 'batch')
             self.assertEqual(manifest['counts']['failed'], 1)
             self.assertEqual(json.loads((root / 'batch/judge-map.json').read_text()), {})
@@ -169,7 +169,7 @@ class JudgeBatchTests(unittest.TestCase):
         for raw in ('{"same":null,"same":null}', '[]', '{"x":true}'):
             with self.subTest(raw=raw), tempfile.TemporaryDirectory() as td:
                 root = Path(td); mapping = root / 'map.json'; mapping.write_text(raw)
-                with patch('harness.judge_batch.judge_run.run') as runner:
+                with patch('harness.grading.judge.judge_batch.judge_run.run') as runner:
                     with self.assertRaises(ValueError):
                         self.api.build(mapping, root / 'batch')
                 runner.assert_not_called()

@@ -33,8 +33,8 @@ def matching_reviews(count=30, **kwargs):
 
 class AnnotationAgreementTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.annotation_agreement'))
-        self.api = importlib.import_module('harness.annotation_agreement')
+        self.assertIsNotNone(importlib.util.find_spec('harness.gold.annotation_agreement'))
+        self.api = importlib.import_module('harness.gold.annotation_agreement')
 
     def test_unweighted_reference_value_and_linear_distance(self):
         result = self.api.cohen_kappa([3, 1, 3, 3, 1, 2], [1, 1, 3, 3, 1, 3])

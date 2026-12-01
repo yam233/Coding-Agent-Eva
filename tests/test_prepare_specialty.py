@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from harness.openhands_config import ROOT
+from harness.common.paths import ROOT
 
 
 TEMPLATE = '# Versions\n\n## 衍生数据集清单\n\nOLD RECORD\n\n## 实验记录索引\n\n## 版本变更日志\n'
@@ -13,8 +13,8 @@ TEMPLATE = '# Versions\n\n## 衍生数据集清单\n\nOLD RECORD\n\n## 实验记
 
 class PrepareSpecialtyTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.prepare_specialty'))
-        self.api = importlib.import_module('harness.prepare_specialty')
+        self.assertIsNotNone(importlib.util.find_spec('harness.specialty.prepare_specialty'))
+        self.api = importlib.import_module('harness.specialty.prepare_specialty')
 
     def test_composition_counts_unique_official_cases_and_enforces_ten_percent(self):
         official = [f'official-{i}' for i in range(80)]

@@ -9,7 +9,7 @@ from copy import deepcopy
 from datetime import datetime
 import re
 
-from harness.annotation_agreement import (
+from harness.gold.annotation_agreement import (
     DIMENSIONS, STATUSES, _attribution_signature, _evidence_shape, compare_reviews,
 )
 

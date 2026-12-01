@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from harness.openhands_config import ROOT
+from harness.common.paths import ROOT
 
 
 def make_run(root):
@@ -27,8 +27,8 @@ def make_run(root):
 
 class ScoreRunTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.score_run'))
-        self.api = importlib.import_module('harness.score_run')
+        self.assertIsNotNone(importlib.util.find_spec('harness.grading.score_run'))
+        self.api = importlib.import_module('harness.grading.score_run')
 
     def test_builds_pending_evidence_without_modifying_or_scoring_run(self):
         with tempfile.TemporaryDirectory() as td:

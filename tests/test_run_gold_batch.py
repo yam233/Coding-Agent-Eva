@@ -13,13 +13,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from harness.prepare_gold import read_candidates, OUTPUT
+from harness.datasets.prepare_gold import read_candidates, OUTPUT
 
 
 class GoldBatchTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.run_gold_batch'))
-        self.api = importlib.import_module('harness.run_gold_batch')
+        self.assertIsNotNone(importlib.util.find_spec('harness.batch_run'))
+        self.api = importlib.import_module('harness.batch_run')
 
     def test_config_uses_fixed_candidate_and_budgets(self):
         row = read_candidates()[0][0]
@@ -68,7 +68,7 @@ class GoldBatchStopTests(unittest.TestCase):
     """Exercise the real coordinator with only Docker/model processes replaced."""
 
     def setUp(self):
-        self.api = importlib.import_module('harness.run_gold_batch')
+        self.api = importlib.import_module('harness.batch_run')
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -96,7 +96,7 @@ class GoldBatchStopTests(unittest.TestCase):
         self.stdout = io.StringIO()
 
     def start_patch(self, name, **kwargs):
-        mock = patch('harness.run_gold_batch.' + name, **kwargs)
+        mock = patch('harness.batch_run.' + name, **kwargs)
         value = mock.start()
         self.addCleanup(mock.stop)
         return value
@@ -112,11 +112,11 @@ class GoldBatchStopTests(unittest.TestCase):
     def external_command(self, args, log, timeout, env=None):
         self.commands.append(args)
         self.command_environments.append(env)
-        if args[2] == 'harness.run_gold_task':
+        if args[2] == 'harness.runtime.run_gold_task':
             target = Path(args[args.index('--output') + 1])
             self.write_run(self.keys.index(target.name))
             return self.agent_exit
-        if args[2] == 'harness.grade_swebench':
+        if args[2] == 'harness.grading.grade_swebench':
             (Path(args[3]) / 'grading').mkdir()
             return self.grader_exit
         raise AssertionError('Unexpected external command in orchestration test')
@@ -203,7 +203,7 @@ class GoldBatchStopTests(unittest.TestCase):
         result = self.build()
         self.assertEqual(result['states'][self.keys[0]]['stage'], 'completed')
         self.assertEqual(result['states'][self.keys[1]]['stage'], 'completed')
-        agents = [args for args in self.commands if args[2] == 'harness.run_gold_task']
+        agents = [args for args in self.commands if args[2] == 'harness.runtime.run_gold_task']
         self.assertEqual(len(agents), 1)
         self.assertEqual(Path(agents[0][agents[0].index('--output') + 1]).name, self.keys[1])
 
@@ -240,7 +240,7 @@ class GoldBatchStopTests(unittest.TestCase):
         self.assertEqual(result['states'][self.keys[1]]['stage'], 'completed')
         self.assertEqual(boundaries, [parent] * 4)
         for args, env in zip(self.commands, self.command_environments):
-            if args[2] == 'harness.run_gold_task':
+            if args[2] == 'harness.runtime.run_gold_task':
                 self.assertEqual(env['DOCKER_CONFIG'], str(config.parent))
                 self.assertEqual(env['DOCKER_HOST'], 'unix:///agent.sock')
                 self.assertNotIn('DOCKER_CONTEXT', env)
@@ -323,7 +323,7 @@ class GoldBatchStopTests(unittest.TestCase):
 
 class GoldBatchCommandEnvironmentTests(unittest.TestCase):
     def test_command_passes_environment_to_child_without_changing_parent(self):
-        from harness.run_gold_batch import command
+        from harness.batch_run import command
         with tempfile.TemporaryDirectory() as td:
             log = Path(td) / 'command.log'
             env = dict(os.environ, DOCKER_HOST='unix:///isolated.sock')

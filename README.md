@@ -4,15 +4,15 @@
 
 评分入口见 [Coding Rubric v1](docs/coding-rubric.md)，完整1–5分规则见 [版本化配置](config/coding-rubric-v1.json)。官方resolved独立保留；60%硬结果与四项各10%的过程分形成辅助综合分，证据缺失或不适用时不补分。
 
-使用 `.venv/bin/python -m harness.score_run outputs/swebench/<run_id> --output outputs/rubric/<新目录>` 生成事件证据索引、硬结果和待填评审模板；填写后用 `--review <评审文件>` 输出新报告。该命令只读已有运行，不调用Agent或自动猜测软分。失败归因需事件证据与复核，重复命令、非零退出或预算耗尽不会自动标成能力缺陷。
+使用 `.venv/bin/python -m harness.grading.score_run outputs/swebench/<run_id> --output outputs/rubric/<新目录>` 生成事件证据索引、硬结果和待填评审模板；填写后用 `--review <评审文件>` 输出新报告。该命令只读已有运行，不调用Agent或自动猜测软分。失败归因需事件证据与复核，重复命令、非零退出或预算耗尽不会自动标成能力缺陷。
 
-自动评分入口见[LLM Judge与校准](docs/llm-judge.md)：`harness.judge_run`对已有轨迹生成官方硬结果、4维机器候选软分、归因和完整轨迹；`harness.judge_batch`顺序处理已就绪运行；`harness.calibrate_judge`用真实人工gold检查逐维85%一致率与ordinal Alpha。目前尚无正式gold，自动结果未校准，缺证据或无效响应转人工复核。
+自动评分入口见[LLM Judge与校准](docs/llm-judge.md)：`harness.grading.judge.judge_run`对已有轨迹生成官方硬结果、4维机器候选软分、归因和完整轨迹；`harness.grading.judge.judge_batch`顺序处理已就绪运行；`harness.grading.judge.calibrate_judge`用真实人工gold检查逐维85%一致率与ordinal Alpha。目前尚无正式gold，自动结果未校准，缺证据或无效响应转人工复核。
 
 ## 小批量黄金标注准备
 
-[30条标注候选](data/processed/gold-candidate-v1/coverage-report.md)从80条回归中筛选，难度9/15/6，覆盖16个已有场景组合和12仓库；当前正在生成匹配的真实运行轨迹与官方判分，见[30条执行记录](docs/gold30-execution.md)；尚无人工标注标签，高低分均衡尚未验证。
+[30条标注候选](data/processed/gold-candidate-v1/coverage-report.md)从80条回归中筛选，难度9/15/6，覆盖16个已有场景组合和12仓库；已开始生成匹配的真实运行轨迹与官方判分，当前暂停等待运行稳定性修复，见[30条执行记录](docs/gold30-execution.md)；尚无人工标注标签，高低分均衡尚未验证。
 
-[极简标注规范](docs/gold-annotation.md)规定独立双人或间隔至少7天的自复核、逐维Cohen’s Kappa、差值≥2的强制仲裁及证据门槛。`harness.gold_workflow`负责真实运行绑定、原始一致性、仲裁和通过验收后的导出；不会把AI预标、空表或仲裁后的统一分数冒称人工黄金一致性。已有Rubric v1保持冻结，实际分歧生成修订提案。
+[极简标注规范](docs/gold-annotation.md)规定独立双人或间隔至少7天的自复核、逐维Cohen’s Kappa、差值≥2的强制仲裁及证据门槛。`harness.gold.gold_workflow`负责真实运行绑定、原始一致性、仲裁和通过验收后的导出；不会把AI预标、空表或仲裁后的统一分数冒称人工黄金一致性。已有Rubric v1保持冻结，实际分歧生成修订提案。
 
 本批已确定由用户本人采用`self_repeat`：A轮全部完成后至少间隔7整天，再对同一批轨迹盲做B轮；两轮使用同一人员ID，分歧由本人自复核。指标报告为单人自一致性，A轮尚未开始。
 
@@ -24,13 +24,32 @@
 ## 项目结构
 
 ```text
+docker/                               # Agent Dockerfile；官方镜像 digest 见 config 与实验 registry
 data/
 ├── raw/
 │   ├── swe_bench_lite/                 # 原始母库，只读
 │   └── swe_bench_lite.manifest.json    # 版本及校验信息
 └── processed/                        # 筛选、打标后的冒烟集、全量回归集、专项集
-harness/                              # 评测执行、判分、轨迹解析代码
+harness/                              # 执行、判分、标注、报告都在此业务模块内
+├── runtime/                          # OpenHands 配置、容器生命周期、单条运行
+├── grading/                          # 官方硬判分 wrapper、结果核验、Rubric
+│   └── judge/                        # LLM Judge、批量软评分与校准
+├── datasets/                         # 冒烟/回归/黄金候选的筛选和准备
+├── gold/                             # A轮材料、人工标注、一致性、仲裁
+├── specialty/                        # 原创专项构造、独立检查及材料导出
+├── common/                           # 根路径、轨迹证据、标准产物、来源校验
+├── assets/                           # 标注页 HTML/JS 与不可执行的历史源码快照
+├── dataset_labels.py                 # 用例打标规则
+├── batch_run.py                      # 固定30条的串行编排与状态记录
+└── reporting.py                      # 评分/Judge/校准报告渲染；不计算分数
+config/                               # 数据以外的配置与版本基线
+docs/                                 # 设计、操作说明、历史实验记录
+tests/                                # 离线自动化测试
 ```
+
+架构采用“自研编排 + OpenHands SDK 执行 + SWE-bench 官方判分”。后续可靠性建设与验收顺序见 [Harness 技术方案](docs/harness-technical-plan.md)，旧入口对应的新命令见 [结构迁移说明](docs/harness-layout-migration.md)。报告生成代码全部位于 Harness；运行生成的报告、轨迹和日志仍保存在 `outputs/`，设计文档保存在 `docs/`。
+
+本次只调整源码组织和报告渲染位置，没有改变数据、评分规则、模型或请求重试参数。旧实验绑定原源码哈希，不能直接用新布局续写；先按迁移说明建立新实验版本。当前批量运行仍待网络稳定性修复，30条A轮材料尚未全部就绪。
 
 原始母库作为基准源，不直接修改。当前本地母库文件和目录已移除写权限；
 筛选、打标及其他衍生数据保存到 `data/processed/`。

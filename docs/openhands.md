@@ -59,19 +59,19 @@ docker pull --platform linux/arm64 ghcr.io/openhands/agent-server:1.64.1-python@
 不调用模型、不消耗模型额度的 Docker 健康及文件读写验证：
 
 ```bash
-.venv-openhands/bin/python -m harness.openhands_smoke --check docker
+.venv-openhands/bin/python -m harness.runtime.openhands_smoke --check docker
 ```
 
 密钥就绪后，运行有界的 Agent 验证任务（会调用 OpenCode Go）：
 
 ```bash
-.venv-openhands/bin/python -m harness.openhands_smoke --check agent
+.venv-openhands/bin/python -m harness.runtime.openhands_smoke --check agent
 ```
 
 显式切换为 Pro：
 
 ```bash
-.venv-openhands/bin/python -m harness.openhands_smoke --check agent --model pro
+.venv-openhands/bin/python -m harness.runtime.openhands_smoke --check agent --model pro
 ```
 
 任务要求 Agent 使用工具创建 `/workspace/openhands-smoke.txt` 并读取校验。

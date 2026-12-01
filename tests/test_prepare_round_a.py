@@ -10,9 +10,9 @@ import subprocess
 import tempfile
 import unittest
 
-from harness.openhands_config import ROOT
-from harness.prepare_gold import PARENT, read_candidates
-from harness.score_run import build as score_run
+from harness.common.paths import ROOT
+from harness.datasets.prepare_gold import PARENT, read_candidates
+from harness.grading.score_run import build as score_run
 from tests.test_gold_workflow import test_run, write_json
 
 
@@ -50,8 +50,8 @@ def fixture(root, row, graded=False):
 
 class RoundAMaterialsTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.prepare_round_a'))
-        self.api = importlib.import_module('harness.prepare_round_a')
+        self.assertIsNotNone(importlib.util.find_spec('harness.gold.prepare_round_a'))
+        self.api = importlib.import_module('harness.gold.prepare_round_a')
         self.rows, _ = read_candidates()
 
     def make(self, root, *, count=1, graded=False):
@@ -160,7 +160,7 @@ class RoundAMaterialsTests(unittest.TestCase):
                     'attributionStatus': 'not_applicable', 'attributionRationale': 'Official fixture resolved',
                     'causes': []}
             script = "const a=require(process.argv[1]);let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{const d=JSON.parse(s); console.log(JSON.stringify(a.makeReview(d.case,d.form,'synthetic-human','2026-11-30T01:00:00+08:00')));});"
-            args = ['node', '-e', script, str(ROOT / 'harness/round_a_page.js')]
+            args = ['node', '-e', script, str(ROOT / 'harness/assets/round_a_page.js')]
             result = subprocess.run(args, input=json.dumps({'case': case, 'form': form}), text=True, capture_output=True, check=True)
             wrapper = json.loads(result.stdout)
             self.assertEqual(wrapper['review']['reviewer'], {'id': 'synthetic-human', 'kind': 'human'})
@@ -183,7 +183,7 @@ try {api.validateBackup(saved,data); process.exit(1);} catch (_) {}
 saved.drafts={unknown:{form:{}}};
 try {api.validateBackup(saved,data); process.exit(2);} catch (_) {}
 """
-        subprocess.run(['node', '-e', script, str(ROOT / 'harness/round_a_page.js')], check=True, capture_output=True)
+        subprocess.run(['node', '-e', script, str(ROOT / 'harness/assets/round_a_page.js')], check=True, capture_output=True)
 
 
 if __name__ == '__main__': unittest.main()

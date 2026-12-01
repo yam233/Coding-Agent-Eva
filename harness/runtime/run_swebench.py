@@ -16,9 +16,9 @@ import subprocess
 import uuid
 from zoneinfo import ZoneInfo
 
-from harness.openhands_config import ROOT, load_config, read_api_key, select_model
-from harness.openhands_runtime import ensure_container_removed
-from harness.swebench_artifacts import agent_input, prediction, redact
+from harness.runtime.openhands_config import ROOT, load_config, read_api_key, select_model
+from harness.runtime.openhands_runtime import ensure_container_removed
+from harness.common.swebench_artifacts import agent_input, prediction, redact
 
 
 def now():

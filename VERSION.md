@@ -223,3 +223,5 @@ SWE-bench衍生候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则�
 - 2026-11-30（Asia/Shanghai）：新增Judge v1、批量评分与黄金校准；固定模型/提示词/源码哈希，保留所有历史数据、Rubric及官方判分实现。198项测试通过；真实联调与replay均不冒称正式校准。
 
 - 2026-12-01（Asia/Shanghai）：恢复既定30条真实评测；保留原成功及连接中断尝试，健康检查不计入成绩。模型、数据、预算与冻结执行源码不变，恢复记录及最终进度见[执行文档](docs/gold30-execution.md)。未新增或改写衍生数据集，尚未产生人工标签。
+
+- 2026-12-01（Asia/Shanghai）：Harness 按职责拆包，批量入口改为 `harness.batch_run`，官方判分/Rubric/Judge 收于 `harness.grading`，现有报告渲染收于 `harness.reporting`。21份被冻结 manifest 引用的旧源码以精确字节快照保留；旧数据、配置 manifest、实验与评分算法不改写，未新增衍生数据集。模块映射与旧实验续跑边界见[结构迁移说明](docs/harness-layout-migration.md)，建设顺序见[技术方案](docs/harness-technical-plan.md)。

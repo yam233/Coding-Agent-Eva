@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Mapping
 
-ROOT = Path(__file__).resolve().parents[1]
+from harness.common.paths import ROOT
 
 
 def load_config() -> dict:

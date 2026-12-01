@@ -7,7 +7,7 @@
 真实批跑结束后，由运行清单中的最终 `run-map.json` 构建材料。清单须包含候选中的全部30个 instance ID，值为对应运行目录；尚未运行的条目保留 `null`。不编辑原始数据、候选包或原始运行目录。
 
 ```bash
-.venv/bin/python -m harness.prepare_round_a \
+.venv/bin/python -m harness.gold.prepare_round_a \
   --run-map outputs/gold30-batch/run-map.json \
   --output outputs/gold30-round-a
 ```

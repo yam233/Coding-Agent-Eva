@@ -24,8 +24,8 @@ def observation(number, exit_code=0):
 
 class TraceEvidenceTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.trace_evidence'))
-        self.api = importlib.import_module('harness.trace_evidence')
+        self.assertIsNotNone(importlib.util.find_spec('harness.common.trace_evidence'))
+        self.api = importlib.import_module('harness.common.trace_evidence')
 
     def test_native_pair_index_preserves_lines_and_excludes_private_reasoning(self):
         rows = [{'id': 'user', 'kind': 'MessageEvent', 'source': 'user',

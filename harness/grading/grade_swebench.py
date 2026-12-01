@@ -10,7 +10,7 @@ import subprocess
 import sys
 from zoneinfo import ZoneInfo
 
-from harness.openhands_config import ROOT
+from harness.common.paths import ROOT
 
 
 def main():

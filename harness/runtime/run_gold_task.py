@@ -22,11 +22,11 @@ import threading
 import uuid
 from zoneinfo import ZoneInfo
 
-from harness.openhands_config import ROOT, read_api_key, select_model
-from harness.openhands_runtime import ensure_container_removed
-from harness.prepare_gold import OUTPUT, read_candidates
-from harness.swebench_artifacts import agent_input, prediction, redact
-from harness.trace_evidence import analyze_trace
+from harness.runtime.openhands_config import ROOT, read_api_key, select_model
+from harness.runtime.openhands_runtime import ensure_container_removed
+from harness.datasets.prepare_gold import OUTPUT, read_candidates
+from harness.common.swebench_artifacts import agent_input, prediction, redact
+from harness.common.trace_evidence import analyze_trace
 
 RUNNER_VERSION = 'coding-gold-task-runner-v1'
 REQUIRED = ('derived_dataset', 'instance_id', 'platform', 'official_image', 'agent_image_tag',
@@ -216,10 +216,10 @@ def execute(config_path, output, model_alias='flash'):
               'dataset_manifest': manifest, 'model': model, 'base_url': oh['base_url'], 'config': cfg,
               'temperature': 0, 'request_retries': 0, 'conversation_id': str(session),
               'event_counts': {}, 'partial_patch': False, 'source_files_sha256': sources}
-    snapshots = [(Path(__file__), 'harness/run_gold_task.py'),
-                 (ROOT / 'harness/openhands_runtime.py', 'harness/openhands_runtime.py'),
-                 (ROOT / 'harness/swebench_artifacts.py', 'harness/swebench_artifacts.py'),
-                 (ROOT / 'harness/trace_evidence.py', 'harness/trace_evidence.py'),
+    snapshots = [(Path(__file__), 'harness/runtime/run_gold_task.py'),
+                 (ROOT / 'harness/runtime/openhands_runtime.py', 'harness/runtime/openhands_runtime.py'),
+                 (ROOT / 'harness/common/swebench_artifacts.py', 'harness/common/swebench_artifacts.py'),
+                 (ROOT / 'harness/common/trace_evidence.py', 'harness/common/trace_evidence.py'),
                  (ROOT / 'config/openhands.json', 'config/openhands.json'),
                  (config_path, 'config/task.json'),
                  (ROOT / 'requirements-openhands.lock.txt', 'requirements-openhands.lock.txt'),

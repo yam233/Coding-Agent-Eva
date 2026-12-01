@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from harness.openhands_config import ROOT
-from harness.prepare_gold import read_candidates
+from harness.common.paths import ROOT
+from harness.datasets.prepare_gold import read_candidates
 
 
 def config():
@@ -35,8 +35,8 @@ def events():
 
 class RunGoldTaskTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.run_gold_task'))
-        self.api = importlib.import_module('harness.run_gold_task')
+        self.assertIsNotNone(importlib.util.find_spec('harness.runtime.run_gold_task'))
+        self.api = importlib.import_module('harness.runtime.run_gold_task')
 
     def test_load_only_selected_immutable_four_field_input(self):
         with tempfile.TemporaryDirectory() as td:
@@ -74,8 +74,8 @@ class RunGoldTaskTests(unittest.TestCase):
                 result=original(*args)
                 newer=config();newer['max_iterations']=1;path.write_text(json.dumps(newer))
                 return result
-            with patch('harness.run_gold_task.load_task',side_effect=changed), \
-                    patch('harness.run_gold_task.read_api_key') as credentials:
+            with patch('harness.runtime.run_gold_task.load_task',side_effect=changed), \
+                    patch('harness.runtime.run_gold_task.read_api_key') as credentials:
                 with self.assertRaisesRegex(ValueError,'Source config changed'):
                     self.api.execute(path,root/'run')
                 credentials.assert_not_called()
@@ -110,8 +110,8 @@ class RunGoldTaskTests(unittest.TestCase):
         folder='/workspace/conversations/abc/observations'
         trace[1]['observation']['full_output_save_dir']=folder
         with tempfile.TemporaryDirectory() as td, \
-                patch('harness.run_gold_task.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout=folder+'\n')), \
-                patch('harness.run_gold_task.subprocess.Popen',return_value=process):
+                patch('harness.runtime.run_gold_task.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout=folder+'\n')), \
+                patch('harness.runtime.run_gold_task.subprocess.Popen',return_value=process):
             started=time.monotonic()
             try:
                 result=self.api.archive_outputs('container',trace,Path(td),[],timeout_seconds=.05)
@@ -132,7 +132,7 @@ class RunGoldTaskTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             report = {'status': 'failed', 'execution_status': 'running', 'termination_reason': 'TimeoutError'}
             conversation = Mock()
-            with patch('harness.run_gold_task.archive_outputs') as archive:
+            with patch('harness.runtime.run_gold_task.archive_outputs') as archive:
                 self.api.finish_conversation(conversation, 'container', events(), Path(td), [], report)
             archive.assert_not_called()
             conversation.close.assert_called_once_with()
@@ -145,7 +145,7 @@ class RunGoldTaskTests(unittest.TestCase):
             order=[];conversation=Mock();conversation.close.side_effect=lambda:order.append('close')
             def collect(*args):
                 order.append('archive');return {'files': []}
-            with patch('harness.run_gold_task.archive_outputs', side_effect=collect):
+            with patch('harness.runtime.run_gold_task.archive_outputs', side_effect=collect):
                 self.api.finish_conversation(conversation, 'container', events(), Path(td), [], report)
             self.assertEqual(order, ['archive','close'])
 

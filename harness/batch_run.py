@@ -13,9 +13,9 @@ import shutil
 import subprocess
 from zoneinfo import ZoneInfo
 
-from harness.hard_grade import load_hard_grade
-from harness.openhands_config import ROOT
-from harness.prepare_gold import OUTPUT, read_candidates
+from harness.grading.hard_grade import load_hard_grade
+from harness.common.paths import ROOT
+from harness.datasets.prepare_gold import OUTPUT, read_candidates
 
 
 def now():
@@ -223,7 +223,7 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
                 'registry_sha256': digest(registry_path), 'candidate_manifest_sha256': digest(OUTPUT / 'manifest.json'),
                 'model_alias': model, 'temperature': 0, 'num_instances': 30,
                 'source_files_sha256': {str(ROOT / p): digest(ROOT / p) for p in (
-                    'harness/run_gold_batch.py', 'harness/run_gold_task.py', 'harness/grade_swebench.py',
+                    'harness/batch_run.py', 'harness/runtime/run_gold_task.py', 'harness/grading/grade_swebench.py',
                     'docker/swebench-agent/Dockerfile', 'config/openhands.json')},
                 'official_grading_unchanged': True, 'judge_called': False}
     if environment_binding is not None:
@@ -278,7 +278,7 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
                 verify_agent_environment(environment_binding)
                 stage('agent_running')
                 options = {} if agent_env is None else {'env': agent_env}
-                state['agent_exit_code'] = command([str(ROOT / '.venv-openhands/bin/python'), '-m', 'harness.run_gold_task',
+                state['agent_exit_code'] = command([str(ROOT / '.venv-openhands/bin/python'), '-m', 'harness.runtime.run_gold_task',
                     '--config', str(config_path), '--output', str(run_dir), '--model', model], case / 'agent.log', 2400,
                     **options)
                 verify_agent_environment(environment_binding)
@@ -305,7 +305,7 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
             if run['status'] == 'patch_exported' and not (run_dir / 'grading').exists():
                 stage('official_grading')
                 state['grader_exit_code'] = command([str(ROOT / '.venv-swebench/bin/python'), '-m',
-                    'harness.grade_swebench', str(run_dir)], case / 'grader.log', 2400)
+                    'harness.grading.grade_swebench', str(run_dir)], case / 'grader.log', 2400)
             if state.get('grader_exit_code') == 124:
                 state['error_type'] = 'OfficialGraderOuterTimeout'
                 stage('needs_investigation')

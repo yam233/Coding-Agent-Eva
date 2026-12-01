@@ -33,16 +33,16 @@
 
 ```bash
 # 构建候选（已有目录时拒绝覆盖）
-.venv/bin/python -m harness.prepare_gold
+.venv/bin/python -m harness.datasets.prepare_gold
 
 # 把真实运行绑定成独立A/B空白表；不运行Agent
-.venv/bin/python -m harness.gold_workflow prepare --run-map outputs/gold-run-map.json --output outputs/gold/rounds
+.venv/bin/python -m harness.gold.gold_workflow prepare --run-map outputs/gold-run-map.json --output outputs/gold/rounds
 
 # 校验已填写评审，计算原始一致性，生成仲裁模板
-.venv/bin/python -m harness.gold_workflow compare --round-a outputs/gold/rounds/round-a.jsonl --round-b outputs/gold/rounds/round-b.jsonl --mode self_repeat --output outputs/gold/comparison
+.venv/bin/python -m harness.gold.gold_workflow compare --round-a outputs/gold/rounds/round-a.jsonl --round-b outputs/gold/rounds/round-b.jsonl --mode self_repeat --output outputs/gold/comparison
 
 # 按模板完成仲裁；只有通过验收才生成黄金标签并追加VERSION
-.venv/bin/python -m harness.gold_workflow finalize --comparison outputs/gold/comparison --decisions outputs/gold/adjudication.json --output data/processed/gold-labels-v1
+.venv/bin/python -m harness.gold.gold_workflow finalize --comparison outputs/gold/comparison --decisions outputs/gold/adjudication.json --output data/processed/gold-labels-v1
 ```
 
 本批固定使用`--mode self_repeat`。所有输出目录须为新目录。每行评审采用工作流生成的`{run_dir, review}`格式；不能只填四个数字而省略证据或身份。候选目录中的`annotation-protocol.json`保留生成时`mode: unassigned`的历史快照，本次选择记录在本文与VERSION中，由compare命令明确传入，不改写已校验的候选包。

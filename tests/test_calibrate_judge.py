@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from harness.prepare_gold import OUTPUT, read_candidates
-from harness.specialty_artifacts import digest, file_hashes
+from harness.datasets.prepare_gold import OUTPUT, read_candidates
+from harness.specialty.specialty_artifacts import digest, file_hashes
 from tests.test_gold_workflow import VERSION_TEXT, fill_reviews, json_lines, test_run, write_json, write_lines
 
 
@@ -25,13 +25,14 @@ class CalibrateJudgeTests(unittest.TestCase):
             cls.fixture.cleanup()
 
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.calibrate_judge'))
-        self.api = importlib.import_module('harness.calibrate_judge')
+        self.assertIsNotNone(importlib.util.find_spec('harness.grading.judge.calibrate_judge'))
+        self.api = importlib.import_module('harness.grading.judge.calibrate_judge')
         if self.__class__.fixture is None:
             self._make_fixture()
 
     def _make_fixture(self):
-        from harness import gold_workflow, judge_run
+        from harness.gold import gold_workflow
+        from harness.grading.judge import judge_run
         cls = self.__class__
         cls.fixture = tempfile.TemporaryDirectory(prefix='synthetic-calibration-test-')
         cls.root = Path(cls.fixture.name)
@@ -68,7 +69,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             review = wrapper['review']
             response = {key: review[key] for key in ('trace_assessment', 'dimensions', 'attribution')}
             out = cls.root / 'judges' / review['identity']['instance_id']
-            with patch('harness.judge_run.request_completion', return_value={
+            with patch('harness.grading.judge.judge_run.request_completion', return_value={
                     'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'usage': {}}):
                 result = judge_run.run(wrapper['run_dir'], out)
             if result['status'] != 'scored_candidate':
@@ -181,7 +182,7 @@ class CalibrateJudgeTests(unittest.TestCase):
                 shutil.rmtree(output)
 
     def test_forged_scored_status_cannot_promote_abstained_judge_result(self):
-        from harness import judge_run
+        from harness.grading.judge import judge_run
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             mapping = copy.deepcopy(self.judge_map)
@@ -190,7 +191,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             response = {name: review[name] for name in ('trace_assessment', 'dimensions', 'attribution')}
             response['dimensions']['planning'].update(status='insufficient_evidence', score=None,
                                                        rationale='Fixture lacks criterion evidence', evidence=[])
-            with patch('harness.judge_run.request_completion', return_value={
+            with patch('harness.grading.judge.judge_run.request_completion', return_value={
                     'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'usage': {}}):
                 result = judge_run.run(self.mapping[key], root / 'abstention')
             self.assertEqual(result['status'], 'needs_review')

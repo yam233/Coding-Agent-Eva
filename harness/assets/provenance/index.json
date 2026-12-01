@@ -1,0 +1,110 @@
+{
+  "version": "harness-source-archive-v1",
+  "entries": [
+    {
+      "path": "harness/calibrate_judge.py",
+      "sha256": "c7231f8e276ea52ab5e5eb3d1f32fbfea001d8ac31077a548eaaf12508f28b05",
+      "snapshot": "c7231f8e276ea52ab5e5eb3d1f32fbfea001d8ac31077a548eaaf12508f28b05.txt"
+    },
+    {
+      "path": "harness/coding_rubric.py",
+      "sha256": "3b5ac7d0111e833bad957e2d142d881ae9af91426d4403eaf8a80d194e5e05ff",
+      "snapshot": "3b5ac7d0111e833bad957e2d142d881ae9af91426d4403eaf8a80d194e5e05ff.txt"
+    },
+    {
+      "path": "harness/dataset_labels.py",
+      "sha256": "f6432635255796c1fa6ca6b9d0e01b3c479ee7f3f1408ef1d4341ee9752f1716",
+      "snapshot": "f6432635255796c1fa6ca6b9d0e01b3c479ee7f3f1408ef1d4341ee9752f1716.txt"
+    },
+    {
+      "path": "harness/gold_selection.py",
+      "sha256": "64c98ca73fef4f63b08b5a2691f5129de59780341f0ac28748b44b4139c939dc",
+      "snapshot": "64c98ca73fef4f63b08b5a2691f5129de59780341f0ac28748b44b4139c939dc.txt"
+    },
+    {
+      "path": "harness/hard_grade.py",
+      "sha256": "fd228331c95405b53ffe0537affa3f80b3030e1c070ac21c1deb5c45a56e2481",
+      "snapshot": "fd228331c95405b53ffe0537affa3f80b3030e1c070ac21c1deb5c45a56e2481.txt"
+    },
+    {
+      "path": "harness/judge_batch.py",
+      "sha256": "7ee5cd341c3447dd022eecc932e27a296101c082eba1f71eb2905415993254b6",
+      "snapshot": "7ee5cd341c3447dd022eecc932e27a296101c082eba1f71eb2905415993254b6.txt"
+    },
+    {
+      "path": "harness/judge_client.py",
+      "sha256": "e5317fd1201f8171f521c3dd77c89fda0a3c5d987314fde48c53345eac2ea498",
+      "snapshot": "e5317fd1201f8171f521c3dd77c89fda0a3c5d987314fde48c53345eac2ea498.txt"
+    },
+    {
+      "path": "harness/judge_metrics.py",
+      "sha256": "5a6ffe4bac6dfe6bacb2607f6a4237f44ad5eab7a76a76b7368c28c76bc00708",
+      "snapshot": "5a6ffe4bac6dfe6bacb2607f6a4237f44ad5eab7a76a76b7368c28c76bc00708.txt"
+    },
+    {
+      "path": "harness/judge_prompt.py",
+      "sha256": "bd673b14013183bedc02d6decbe10974e4c21677f678b7eec5658886d89ed0b2",
+      "snapshot": "bd673b14013183bedc02d6decbe10974e4c21677f678b7eec5658886d89ed0b2.txt"
+    },
+    {
+      "path": "harness/judge_run.py",
+      "sha256": "b984954665d47d26574ef5280c7588ab8ff6eb8f9c284f55e3fa393992ad8768",
+      "snapshot": "b984954665d47d26574ef5280c7588ab8ff6eb8f9c284f55e3fa393992ad8768.txt"
+    },
+    {
+      "path": "harness/layered_selection.py",
+      "sha256": "2767985efd8c5e53e67bd4e8564fcc22b6968bbcf98d08947f3970e21f22ac0e",
+      "snapshot": "2767985efd8c5e53e67bd4e8564fcc22b6968bbcf98d08947f3970e21f22ac0e.txt"
+    },
+    {
+      "path": "harness/prepare_gold.py",
+      "sha256": "d6eddfe978b988f48351e62dd343830db6c8d95b0ed3fc284e0e2c2c1e3c87ac",
+      "snapshot": "d6eddfe978b988f48351e62dd343830db6c8d95b0ed3fc284e0e2c2c1e3c87ac.txt"
+    },
+    {
+      "path": "harness/prepare_layered.py",
+      "sha256": "321391ed280daeee70d50613b71b5003f02bc08b4ea06b1f9c5021b35ea28c73",
+      "snapshot": "321391ed280daeee70d50613b71b5003f02bc08b4ea06b1f9c5021b35ea28c73.txt"
+    },
+    {
+      "path": "harness/prepare_layered_v2.py",
+      "sha256": "34e6a3aef979f52bb0fce197036a78ef80c3c0739c2d35aa7ad656cdcfe375c1",
+      "snapshot": "34e6a3aef979f52bb0fce197036a78ef80c3c0739c2d35aa7ad656cdcfe375c1.txt"
+    },
+    {
+      "path": "harness/prepare_specialty.py",
+      "sha256": "80188247b6b29e979d53ef0a8619e456093510bde52cda7ff00dd2ae314344ce",
+      "snapshot": "80188247b6b29e979d53ef0a8619e456093510bde52cda7ff00dd2ae314344ce.txt"
+    },
+    {
+      "path": "harness/score_run.py",
+      "sha256": "d0fb1ccc43049ebf4286771ba70d8bef90f26bdece1646a471e2bdc57d03aeca",
+      "snapshot": "d0fb1ccc43049ebf4286771ba70d8bef90f26bdece1646a471e2bdc57d03aeca.txt"
+    },
+    {
+      "path": "harness/specialty_artifacts.py",
+      "sha256": "1174987a90d125bcaf36b1cd0a25b46eab2b8bb4efedcb7406a177a1de483bf4",
+      "snapshot": "1174987a90d125bcaf36b1cd0a25b46eab2b8bb4efedcb7406a177a1de483bf4.txt"
+    },
+    {
+      "path": "harness/specialty_long_context.py",
+      "sha256": "65865bdffd16a6e507f361c52b873672675924294b1b2b3e897a3145de9ba93d",
+      "snapshot": "65865bdffd16a6e507f361c52b873672675924294b1b2b3e897a3145de9ba93d.txt"
+    },
+    {
+      "path": "harness/specialty_scenarios.py",
+      "sha256": "5be1dbe91972bc0d8f3408a83abaf262ef8a150407cb8269d577eaf18e3efd51",
+      "snapshot": "5be1dbe91972bc0d8f3408a83abaf262ef8a150407cb8269d577eaf18e3efd51.txt"
+    },
+    {
+      "path": "harness/swebench_artifacts.py",
+      "sha256": "d3c3e60fcae7fe333bc26a68a92c0986352d6194b3c453dc8b042401a95ba284",
+      "snapshot": "d3c3e60fcae7fe333bc26a68a92c0986352d6194b3c453dc8b042401a95ba284.txt"
+    },
+    {
+      "path": "harness/trace_evidence.py",
+      "sha256": "0b445ad4fdfb709693ed66d4f351826010b453fea7fd6658322bca8c2e960d37",
+      "snapshot": "0b445ad4fdfb709693ed66d4f351826010b453fea7fd6658322bca8c2e960d37.txt"
+    }
+  ]
+}

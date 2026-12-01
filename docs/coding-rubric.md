@@ -83,7 +83,7 @@
 先为已有运行生成证据索引、硬结果和待填模板，不会自动给过程维度打分：
 
 ```bash
-.venv/bin/python -m harness.score_run \
+.venv/bin/python -m harness.grading.score_run \
   outputs/swebench/<run_id> \
   --output outputs/rubric/<run_id>-draft
 ```
@@ -93,7 +93,7 @@
 使用完成的模板产生新输出，不覆盖原运行或已有评审目录：
 
 ```bash
-.venv/bin/python -m harness.score_run \
+.venv/bin/python -m harness.grading.score_run \
   outputs/swebench/<run_id> \
   --review /path/to/review.json \
   --output outputs/rubric/<run_id>-reviewed

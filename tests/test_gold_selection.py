@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import unittest
 
-from harness.openhands_config import ROOT
+from harness.common.paths import ROOT
 
 
 def regression_rows():
@@ -15,8 +15,8 @@ def regression_rows():
 
 class GoldSelectionTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.gold_selection'))
-        self.api = importlib.import_module('harness.gold_selection')
+        self.assertIsNotNone(importlib.util.find_spec('harness.datasets.gold_selection'))
+        self.api = importlib.import_module('harness.datasets.gold_selection')
 
     def test_exact_quotas_and_all_observed_scenes_and_repositories(self):
         result = self.api.select_gold_candidates(regression_rows())

@@ -40,7 +40,7 @@ v1标签的定义、证据和不确定性见[v1规则说明](layered-candidates.
 这将常规bug修复作为冒烟重点；当前数据没有业务频率证据，不能据此认定这些任务已经代表真实使用中的“主流场景”。
 
 回归先保留全部冒烟，再从147条入池记录中补齐80条，满足24/40/16难度配额，并为全部实际出现的P0及核心P1主场景保留代表。
-抽样规则为 `swe-bench-lite-selection-v2`，实现位于 `harness/layered_selection.py`，固定种子 `20261129`。冒烟与回归使用同一选择算法：
+抽样规则为 `swe-bench-lite-selection-v2`，实现位于 `harness/datasets/layered_selection.py`，固定种子 `20261129`。冒烟与回归使用同一选择算法：
 
 1. 回归先按原顺序纳入20条冒烟ID，计入配额及已有覆盖；冒烟无前置必选ID。
 2. 构建前检查各难度容量、必选条数，以及未覆盖主场景所需的最低名额；容量或配额不可行时失败，不静默放宽条件。
@@ -98,7 +98,7 @@ v2冒烟与回归分别记录直接上游；回归还记录冒烟这一抽样前
 在项目根目录使用现有 `.venv`，默认命令为：
 
 ```bash
-.venv/bin/python -m harness.prepare_layered_v2
+.venv/bin/python -m harness.datasets.prepare_layered_v2
 ```
 
 默认输出目录为 `data/processed/layered-candidate-v2/`，版本说明追加到项目根 `VERSION.md`。
@@ -109,7 +109,7 @@ v2冒烟与回归分别记录直接上游；回归还记录冒烟这一抽样前
 准备好副本后运行：
 
 ```bash
-.venv/bin/python -m harness.prepare_layered_v2 \
+.venv/bin/python -m harness.datasets.prepare_layered_v2 \
   --output /tmp/swe-bench-candidates-v2-rebuild \
   --version-file /tmp/swe-bench-candidates-v2-rebuild-VERSION.md
 ```

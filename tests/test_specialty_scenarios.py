@@ -9,7 +9,7 @@ import unittest
 class FocusedScenarioTests(unittest.TestCase):
     def cases(self):
         # Import within the test so the first run reports the missing feature.
-        from harness.specialty_scenarios import focused_cases
+        from harness.specialty.specialty_scenarios import focused_cases
         return focused_cases()
 
     def run_oracle(self, case, reference=False):

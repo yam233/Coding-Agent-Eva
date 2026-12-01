@@ -29,8 +29,8 @@ def inputs():
 
 class CodingRubricTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.coding_rubric'))
-        self.api = importlib.import_module('harness.coding_rubric')
+        self.assertIsNotNone(importlib.util.find_spec('harness.grading.coding_rubric'))
+        self.api = importlib.import_module('harness.grading.coding_rubric')
 
     def test_weighted_boundaries_preserve_official_boolean(self):
         for resolved, rating, expected in ((True, 5, 100), (True, 3, 80), (False, 5, 40), (False, 1, 0)):

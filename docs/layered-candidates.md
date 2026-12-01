@@ -94,13 +94,13 @@ P0未要求依赖已确认，不能据此宣称它们依赖简单或环境一定
 使用现有 `.venv`，无需安装新依赖；首次构建命令：
 
 ```bash
-HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python -m harness.prepare_layered
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python -m harness.datasets.prepare_layered
 ```
 
 默认目录已经生成后，再执行会明确拒绝覆盖。若只做重建核验，请使用新的输出目录和只包含母库版本说明的独立VERSION副本：
 
 ```bash
-HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python -m harness.prepare_layered \
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python -m harness.datasets.prepare_layered \
   --output /tmp/swe-bench-candidates-rebuild \
   --version-file /tmp/swe-bench-candidates-rebuild-VERSION.md
 ```

@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from datasets import load_from_disk
-from harness.prepare_layered import build, validate_source
-from harness.openhands_config import ROOT
+from harness.datasets.prepare_layered import build, validate_source
+from harness.common.paths import ROOT
 
 
 def read_rows(path):
@@ -83,7 +83,7 @@ class BuildTests(unittest.TestCase):
                 protected.mkdir(parents=True)
                 existing = protected / 'manifest.json'
                 existing.write_text('ORIGINAL')
-                with patch('harness.prepare_layered.ROOT', root):
+                with patch('harness.datasets.prepare_layered.ROOT', root):
                     with self.assertRaisesRegex(ValueError, 'protected'):
                         build(root / 'new-output', existing)
                     with self.assertRaisesRegex(ValueError, 'protected'):

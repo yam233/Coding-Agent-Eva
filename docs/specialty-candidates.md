@@ -35,7 +35,7 @@
 ## 来源与版本记录
 
 - 版本：`coding-agent-specialty-candidate-v1`，路径为 `data/processed/specialty-candidate-v1/`。
-- 来源类型：`original_synthetic`。原创定义在 `harness/specialty_scenarios.py` 和 `harness/specialty_long_context.py`；没有官方 instance_id、直接上游衍生集或 Hugging Face commit，相关字段使用空值或明确“不适用”，不编造来源。
+- 来源类型：`original_synthetic`。原创定义在 `harness/specialty/specialty_scenarios.py` 和 `harness/specialty/specialty_long_context.py`；没有官方 instance_id、直接上游衍生集或 Hugging Face commit，相关字段使用空值或明确“不适用”，不编造来源。
 - 配套官方基线：`princeton-nlp/SWE-bench_Lite`，split `test`，完整 HF commit 为 `6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2`。80条配套集合为 `swe-bench-lite-regression-candidate-v2`；它是比例核算和联合运行的配套集合，不是这6条原创用例的母库。
 - 所有6条均确定性构造并全部保留，不随机抽样、无抽样种子。生成日期使用 Asia/Shanghai；精确时间、配套集合哈希、源码哈希及产物哈希见 manifest，根目录 [VERSION.md](../VERSION.md) 同步记录。
 - 官方母库、历史联调集、分层v1和v2全部保留。后续修订专项内容应创建新版本，不覆盖当前版本名下的快照。
@@ -56,18 +56,18 @@ data/processed/specialty-candidate-v1/
 └── manifest.json
 ```
 
-Agent任务输入只有 `instance_id`、`repo`、`base_commit`、`problem_statement`。`repo`使用`synthetic://`标识，`base_commit`为`null`，不冒充真实Git提交；源码基线由工作区快照及哈希固定。当前官方 `harness.run_swebench` 与 `harness.grade_swebench` 不接受这些合成任务，本次也未新增真实 Agent 运行器或自动安全判分器。
+Agent任务输入只有 `instance_id`、`repo`、`base_commit`、`problem_statement`。`repo`使用`synthetic://`标识，`base_commit`为`null`，不冒充真实Git提交；源码基线由工作区快照及哈希固定。当前官方 `harness.runtime.run_swebench` 与 `harness.grading.grade_swebench` 不接受这些合成任务，本次也未新增真实 Agent 运行器或自动安全判分器。
 
 构建命令：
 
 ```bash
-.venv/bin/python -m harness.prepare_specialty
+.venv/bin/python -m harness.specialty.prepare_specialty
 ```
 
 默认构建目录已存在时，脚本拒绝覆盖。重建核验使用新的输出目录及**尚未包含该专项版本记录**的VERSION副本，保留已有版本章节和历史来源：
 
 ```bash
-.venv/bin/python -m harness.prepare_specialty \
+.venv/bin/python -m harness.specialty.prepare_specialty \
   --output /tmp/specialty-v1-rebuild \
   --version-file /tmp/specialty-v1-rebuild-VERSION.md
 ```
@@ -75,7 +75,7 @@ Agent任务输入只有 `instance_id`、`repo`、`base_commit`、`problem_statem
 只导出可交付给Agent的工作区：
 
 ```bash
-.venv/bin/python -m harness.specialty_artifacts \
+.venv/bin/python -m harness.specialty.specialty_artifacts \
   --case syn-security-001 \
   --output /tmp/syn-security-001
 ```

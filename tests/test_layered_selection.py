@@ -4,7 +4,7 @@ import random
 import unittest
 
 from harness.dataset_labels import annotate
-from harness.layered_selection import (
+from harness.datasets.layered_selection import (
     REGRESSION_QUOTAS,
     SMOKE_QUOTAS,
     eligible_pools,

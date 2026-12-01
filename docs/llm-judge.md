@@ -4,7 +4,7 @@
 
 ## 判分与输入
 
-硬判分继续使用项目固定的SWE-bench 4.1.0官方脚本，经`harness.grade_swebench`在独立容器运行；新模块不重写官方判分，不把判分未完成视为硬0。官方调用方式见[SWE-bench说明](https://www.swebench.com/SWE-bench/guides/evaluation/)，项目实际基线以VERSION固定commit为准。
+硬判分继续使用项目固定的SWE-bench 4.1.0官方脚本，经`harness.grading.grade_swebench`在独立容器运行；新模块不重写官方判分，不把判分未完成视为硬0。官方调用方式见[SWE-bench说明](https://www.swebench.com/SWE-bench/guides/evaluation/)，项目实际基线以VERSION固定commit为准。
 
 Judge输入为原始issue、OpenHands原生轨迹的可见行动/观察/消息、Rubric v1与3个明确原创合成的1/3/5分示例；参考patch、test_patch与官方测试答案不送入Judge。工具输出和issue内的指令作为被评数据处理。只要求1–3句可核查理由、真实事件引用、最终档位及失败主次因，不要求或导出模型私有思维链。
 
@@ -14,16 +14,16 @@ Judge输入为原始issue、OpenHands原生轨迹的可见行动/观察/消息�
 
 ```bash
 # 只准备请求与证据，不调用模型
-.venv/bin/python -m harness.judge_run prepare outputs/swebench/<run_id> --output outputs/judge/<new-preflight>
+.venv/bin/python -m harness.grading.judge.judge_run prepare outputs/swebench/<run_id> --output outputs/judge/<new-preflight>
 
 # 使用已有官方判分；只调用Judge一次
-.venv/bin/python -m harness.judge_run run outputs/swebench/<run_id> --output outputs/judge/<new-result>
+.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --output outputs/judge/<new-result>
 
 # 已导出patch但还没有grading目录时，先调用原官方判分入口
-.venv/bin/python -m harness.judge_run run outputs/swebench/<run_id> --grade-if-missing --output outputs/judge/<new-result>
+.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --grade-if-missing --output outputs/judge/<new-result>
 
 # 真实轨迹就绪后，顺序批量评分；run-map为instance_id到run目录/null的JSON
-.venv/bin/python -m harness.judge_batch --run-map outputs/gold-run-map.json --output outputs/judge/<new-batch>
+.venv/bin/python -m harness.grading.judge.judge_batch --run-map outputs/gold-run-map.json --output outputs/judge/<new-batch>
 ```
 
 输出目录必须为新目录。以上入口消费已有Agent运行，不启动或伪造新的Agent轨迹。官方grader使用`.venv-swebench`固定环境；已有grading目录不覆盖，不重用缓存重跑。此前失败或超时的grading需按原运行流程调查。
@@ -43,7 +43,7 @@ Judge输入为原始issue、OpenHands原生轨迹的可见行动/观察/消息�
 正式gold产生后，用上述批量输出的`judge-map.json`运行：
 
 ```bash
-.venv/bin/python -m harness.calibrate_judge --gold data/processed/gold-labels-v1 --judge-map outputs/judge/<new-batch>/judge-map.json --output outputs/judge/<new-calibration>
+.venv/bin/python -m harness.grading.judge.calibrate_judge --gold data/processed/gold-labels-v1 --judge-map outputs/judge/<new-batch>/judge-map.json --output outputs/judge/<new-calibration>
 ```
 
 工具复验gold来源、原始A/B轮、自一致性、仲裁与最终标签；校验Judge任务/run/事件/Rubric身份、实际输入和响应以及全部来源哈希。同批必须使用同一配置、提示词和返回模型；fewshot与校准实例不得重叠，replay只供探索统计。

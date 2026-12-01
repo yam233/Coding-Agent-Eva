@@ -24,7 +24,7 @@ def response(**changes):
 
 class JudgeClientTests(unittest.TestCase):
     def setUp(self):
-        self.api = importlib.import_module('harness.judge_client')
+        self.api = importlib.import_module('harness.grading.judge.judge_client')
         self.config = self.api.load_config()
         self.messages = [{'role': 'system', 'content': 'Return a JSON object.'},
                          {'role': 'user', 'content': 'Synthetic unit test.'}]

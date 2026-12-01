@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from harness.coding_rubric import DIMENSIONS
-from harness.prepare_gold import read_candidates
+from harness.grading.coding_rubric import DIMENSIONS
+from harness.datasets.prepare_gold import read_candidates
 from tests.test_gold_workflow import test_run, write_json
 
 
@@ -26,8 +26,8 @@ def reply():
 
 class JudgeRunTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.judge_run'))
-        self.api = importlib.import_module('harness.judge_run')
+        self.assertIsNotNone(importlib.util.find_spec('harness.grading.judge.judge_run'))
+        self.api = importlib.import_module('harness.grading.judge.judge_run')
         self.row = read_candidates()[0][0]
 
     def fixture(self, root):
@@ -54,7 +54,7 @@ class JudgeRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); run = self.fixture(root)
             source = root / 'response.json'; write_json(source, reply())
-            with patch('harness.judge_run.request_completion') as client:
+            with patch('harness.grading.judge.judge_run.request_completion') as client:
                 result = self.api.run(run, root / 'scored', response_path=source)
             client.assert_not_called()
             self.assertEqual(result['mode'], 'replay')
@@ -93,7 +93,7 @@ class JudgeRunTests(unittest.TestCase):
     def test_live_error_does_not_leak_exception_body(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); run = self.fixture(root)
-            with patch('harness.judge_run.request_completion', side_effect=RuntimeError('SECRET_SENTINEL')):
+            with patch('harness.grading.judge.judge_run.request_completion', side_effect=RuntimeError('SECRET_SENTINEL')):
                 result = self.api.run(run, root / 'failed')
             self.assertEqual(result['status'], 'needs_review')
             self.assertNotIn('SECRET_SENTINEL', ''.join(p.read_text() for p in (root / 'failed').rglob('*') if p.is_file()))
@@ -105,7 +105,7 @@ class JudgeRunTests(unittest.TestCase):
                 with (run / 'events.jsonl').open('a') as out:
                     out.write('{}\n')
                 return {'content': json.dumps(reply()), 'model': 'deepseek-v4-pro', 'usage': {}}
-            with patch('harness.judge_run.request_completion', side_effect=changed):
+            with patch('harness.grading.judge.judge_run.request_completion', side_effect=changed):
                 with self.assertRaisesRegex(ValueError, 'changed'):
                     self.api.run(run, root / 'bad')
             self.assertFalse((root / 'bad').exists())
@@ -122,7 +122,7 @@ class JudgeRunTests(unittest.TestCase):
                 different['model_id'] = 'changed-model'
                 write_json(path, different)
                 return loaded
-            with patch('harness.judge_run.load_config', side_effect=changed):
+            with patch('harness.grading.judge.judge_run.load_config', side_effect=changed):
                 with self.assertRaisesRegex(ValueError, 'config.*changed|Source changed'):
                     self.api.prepare(run, root / 'bad', config_path)
             self.assertFalse((root / 'bad').exists())
@@ -133,7 +133,7 @@ class JudgeRunTests(unittest.TestCase):
             config = self.api.load_config()
             config['max_input_bytes'] = 10
             config_path = root / 'config.json'; write_json(config_path, config)
-            with patch('harness.judge_run.request_completion') as client:
+            with patch('harness.grading.judge.judge_run.request_completion') as client:
                 result = self.api.run(run, root / 'limited', config_path)
             client.assert_not_called()
             self.assertEqual(result['status'], 'needs_review')
@@ -143,11 +143,11 @@ class JudgeRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); run = self.fixture(root)
             metadata = {'status': 'patch_exported', 'config': {'evaluation_timeout_seconds': 100}}
-            with patch('harness.judge_run.subprocess.run') as call, patch.object(Path, 'is_file', return_value=True):
+            with patch('harness.grading.judge.judge_run.subprocess.run') as call, patch.object(Path, 'is_file', return_value=True):
                 call.return_value.returncode = 0
                 self.api._grade(run, metadata)
                 argv = call.call_args[0][0]
-                self.assertEqual(argv[1:3], ['-m', 'harness.grade_swebench'])
+                self.assertEqual(argv[1:3], ['-m', 'harness.grading.grade_swebench'])
                 self.assertEqual(argv[3], str(run))
                 (run / 'grading').mkdir()
                 call.reset_mock()
@@ -159,7 +159,7 @@ class JudgeRunTests(unittest.TestCase):
             root = Path(td); run = self.fixture(root)
             metadata = {'status': 'patch_exported', 'config': {'evaluation_timeout_seconds': 1}}
             error = subprocess.TimeoutExpired(['not-for-display'], 601, output='SECRET_SENTINEL')
-            with patch('harness.judge_run.subprocess.run', side_effect=error), patch.object(Path, 'is_file', return_value=True):
+            with patch('harness.grading.judge.judge_run.subprocess.run', side_effect=error), patch.object(Path, 'is_file', return_value=True):
                 with self.assertRaisesRegex(RuntimeError, 'timed out') as caught:
                     self.api._grade(run, metadata)
             self.assertNotIn('SECRET_SENTINEL', str(caught.exception))

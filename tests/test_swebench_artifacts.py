@@ -1,6 +1,6 @@
 import unittest
 
-from harness.swebench_artifacts import agent_input, redact, prediction
+from harness.common.swebench_artifacts import agent_input, redact, prediction
 
 
 class ArtifactTests(unittest.TestCase):

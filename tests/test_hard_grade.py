@@ -18,8 +18,8 @@ def save(path, value):
 
 class HardGradeTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.hard_grade'))
-        self.api = importlib.import_module('harness.hard_grade')
+        self.assertIsNotNone(importlib.util.find_spec('harness.grading.hard_grade'))
+        self.api = importlib.import_module('harness.grading.hard_grade')
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

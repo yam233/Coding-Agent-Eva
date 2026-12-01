@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 
 from datasets import load_from_disk
 
-from harness.openhands_config import ROOT
-from harness.swebench_artifacts import agent_input
+from harness.common.paths import ROOT
+from harness.common.swebench_artifacts import agent_input
 
 IDS = ['sympy__sympy-20590', 'django__django-11099']
 

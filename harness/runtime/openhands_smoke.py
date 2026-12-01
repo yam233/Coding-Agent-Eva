@@ -12,10 +12,10 @@ from datetime import datetime
 from importlib.metadata import version
 from zoneinfo import ZoneInfo
 
-from harness.openhands_config import (
+from harness.runtime.openhands_config import (
     ROOT, load_config, read_api_key, select_model, verify_smoke_result,
 )
-from harness.openhands_runtime import ensure_container_removed
+from harness.runtime.openhands_runtime import ensure_container_removed
 
 
 def main() -> int:

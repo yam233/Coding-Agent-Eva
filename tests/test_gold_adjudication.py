@@ -3,7 +3,7 @@ import importlib
 import importlib.util
 import unittest
 
-from harness.annotation_agreement import DIMENSIONS, compare_reviews
+from harness.gold.annotation_agreement import DIMENSIONS, compare_reviews
 
 
 SHA = 'f' * 64
@@ -45,8 +45,8 @@ def ready_decisions(api, comparison):
 
 class GoldAdjudicationTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.gold_adjudication'))
-        self.api = importlib.import_module('harness.gold_adjudication')
+        self.assertIsNotNone(importlib.util.find_spec('harness.gold.gold_adjudication'))
+        self.api = importlib.import_module('harness.gold.gold_adjudication')
 
     def test_all_agreed_balanced_reviews_can_be_promoted_without_changing_source(self):
         a, b = reviews()

@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from harness.openhands_config import ROOT
-from harness.prepare_gold import OUTPUT, PARENT, read_candidates
+from harness.common.paths import ROOT
+from harness.datasets.prepare_gold import OUTPUT, PARENT, read_candidates
 
 
 VERSION_TEXT = '# Versions\n\n## 衍生数据集清单\n\nKEEP OLD\n\n## 实验记录索引\n\n## 版本变更日志\n'
@@ -67,8 +67,8 @@ def fill_reviews(wrappers, slot):
 
 class GoldWorkflowTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.gold_workflow'))
-        self.api = importlib.import_module('harness.gold_workflow')
+        self.assertIsNotNone(importlib.util.find_spec('harness.gold.gold_workflow'))
+        self.api = importlib.import_module('harness.gold.gold_workflow')
         self.rows, _ = read_candidates(OUTPUT)
 
     def prepare_fixture(self, root, count=1):

@@ -4,8 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from harness.openhands_config import ROOT
-from harness.prepare_layered_v2 import build, read_parent
+from harness.common.paths import ROOT
+from harness.datasets.prepare_layered_v2 import build, read_parent
 
 
 def rows(path):

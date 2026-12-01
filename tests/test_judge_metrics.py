@@ -18,8 +18,8 @@ def fixture_reviews():
 
 class JudgeMetricsTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec('harness.judge_metrics'))
-        self.api = importlib.import_module('harness.judge_metrics')
+        self.assertIsNotNone(importlib.util.find_spec('harness.grading.judge.judge_metrics'))
+        self.api = importlib.import_module('harness.grading.judge.judge_metrics')
 
     def test_ordinal_alpha_matches_hand_computed_nonuniform_frequency_distance(self):
         result = self.api.krippendorff_alpha([1, 1, 2, 5], [1, 2, 2, 5])

@@ -10,18 +10,19 @@ import shutil
 import tempfile
 from zoneinfo import ZoneInfo
 
-from harness.annotation_agreement import compare_reviews
-from harness.gold_adjudication import adjudicate, adjudication_template
-from harness.openhands_config import ROOT
-from harness.prepare_gold import OUTPUT, PARENT, POLICY, RUBRIC, RUBRIC_SHA, read_candidates
-from harness.score_run import build as score_run
-from harness.specialty_artifacts import digest, dump_json, file_hashes, safe_relative, verify_bundle
-from harness.swebench_artifacts import agent_input
+from harness.gold.annotation_agreement import compare_reviews
+from harness.gold.gold_adjudication import adjudicate, adjudication_template
+from harness.common.paths import ROOT
+from harness.common.provenance import resolve_source
+from harness.datasets.prepare_gold import OUTPUT, PARENT, POLICY, RUBRIC, RUBRIC_SHA, read_candidates
+from harness.grading.score_run import build as score_run
+from harness.specialty.specialty_artifacts import digest, dump_json, file_hashes, safe_relative, verify_bundle
+from harness.common.swebench_artifacts import agent_input
 
 GOLD_VERSION = 'coding-agent-gold-labels-v1'
-CODE_FILES = ('harness/gold_workflow.py', 'harness/annotation_agreement.py', 'harness/gold_adjudication.py',
-              'harness/prepare_gold.py', 'harness/gold_selection.py', 'harness/score_run.py',
-              'harness/coding_rubric.py', 'harness/trace_evidence.py', 'harness/hard_grade.py')
+CODE_FILES = ('harness/common/provenance.py', 'harness/common/paths.py', 'harness/reporting.py', 'harness/gold/gold_workflow.py', 'harness/gold/annotation_agreement.py', 'harness/gold/gold_adjudication.py',
+              'harness/datasets/prepare_gold.py', 'harness/datasets/gold_selection.py', 'harness/grading/score_run.py',
+              'harness/grading/coding_rubric.py', 'harness/common/trace_evidence.py', 'harness/grading/hard_grade.py')
 
 
 def _bytes(path, sources, expected=None):
@@ -79,7 +80,7 @@ def _context(candidates):
     for name, wanted in manifest['files_sha256'].items():
         _bytes(_child(candidates, name), sources, wanted)
     for name, wanted in manifest['provenance']['source_files_sha256'].items():
-        _bytes(_child(ROOT, name), sources, wanted)
+        _bytes(resolve_source(name, wanted), sources, wanted)
     _bytes(RUBRIC, sources, RUBRIC_SHA)
     for name in CODE_FILES:
         _bytes(ROOT / name, sources)

@@ -2,16 +2,16 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from harness.openhands_runtime import ensure_container_removed
+from harness.runtime.openhands_runtime import ensure_container_removed
 
 
 class ContainerCleanupTests(unittest.TestCase):
     def test_missing_container_is_success(self):
-        with patch('harness.openhands_runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')):
+        with patch('harness.runtime.openhands_runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')):
             ensure_container_removed('a' * 64)
 
     def test_failed_docker_query_is_not_treated_as_absent_container(self):
-        with patch('harness.openhands_runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 1, '', 'daemon unavailable')):
+        with patch('harness.runtime.openhands_runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 1, '', 'daemon unavailable')):
             with self.assertRaises(RuntimeError):
                 ensure_container_removed('a' * 64)
 
@@ -22,7 +22,7 @@ class ContainerCleanupTests(unittest.TestCase):
             subprocess.CompletedProcess([], 0, container_id + '\n', ''),
             subprocess.CompletedProcess([], 0, '', ''),
         ]
-        with patch('harness.openhands_runtime.subprocess.run', side_effect=results) as run:
+        with patch('harness.runtime.openhands_runtime.subprocess.run', side_effect=results) as run:
             ensure_container_removed(container_id)
         self.assertEqual(run.call_args_list[1].args[0], ['docker', 'rm', '-f', container_id])
 
@@ -33,7 +33,7 @@ class ContainerCleanupTests(unittest.TestCase):
             subprocess.CompletedProcess([], 1, '', 'cannot remove'),
             subprocess.CompletedProcess([], 0, container_id + '\n', ''),
         ]
-        with patch('harness.openhands_runtime.subprocess.run', side_effect=results):
+        with patch('harness.runtime.openhands_runtime.subprocess.run', side_effect=results):
             with self.assertRaises(RuntimeError):
                 ensure_container_removed(container_id, timeout=0)
 
@@ -44,7 +44,7 @@ class ContainerCleanupTests(unittest.TestCase):
             subprocess.CompletedProcess([], 1, '', 'removal is already in progress'),
             subprocess.CompletedProcess([], 0, '', ''),
         ]
-        with patch('harness.openhands_runtime.subprocess.run', side_effect=results):
+        with patch('harness.runtime.openhands_runtime.subprocess.run', side_effect=results):
             ensure_container_removed(container_id)
 
     def test_waits_for_eventual_auto_removal(self):
@@ -55,5 +55,5 @@ class ContainerCleanupTests(unittest.TestCase):
             subprocess.CompletedProcess([], 0, container_id + '\n', ''),
             subprocess.CompletedProcess([], 0, '', ''),
         ]
-        with patch('harness.openhands_runtime.subprocess.run', side_effect=results), patch('harness.openhands_runtime.time.sleep'):
+        with patch('harness.runtime.openhands_runtime.subprocess.run', side_effect=results), patch('harness.runtime.openhands_runtime.time.sleep'):
             ensure_container_removed(container_id)

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from harness.openhands_config import read_api_key, select_model, verify_smoke_result
+from harness.runtime.openhands_config import read_api_key, select_model, verify_smoke_result
 
 
 class OpenHandsConfigTests(unittest.TestCase):
