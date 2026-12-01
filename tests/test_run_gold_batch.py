@@ -46,6 +46,19 @@ class GoldBatchTests(unittest.TestCase):
                  {'ID':'busy','Reclaimable':False}]
         self.assertEqual(self.api.new_cache_ids(before, after), ['new'])
 
+    def test_bounded_cleanup_rejects_failed_owned_cache_pruning(self):
+        record = {'tag_ref': 'example/task:latest', 'pinned_ref': 'example/task@sha256:' + 'a' * 64,
+                  'amd64_manifest': {'digest': 'sha256:' + 'a' * 64}}
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            (folder / 'images.json').write_text(json.dumps({'created_cache_ids': ['owned-cache']}))
+            def command(args, *_):
+                return 1 if args[:3] == ['docker', 'buildx', 'prune'] else 0
+            with patch('harness.batch_run.bounded_command', side_effect=command):
+                with self.assertRaises(RuntimeError):
+                    self.api.cleanup_images(record, {'agent_image_tag': 'agent:task'}, folder, 60)
+            self.assertEqual(json.loads((folder / 'cleanup.json').read_text())['status'], 'unverified')
+
     def test_registry_must_cover_exact_candidate_and_pin_raw_manifests(self):
         rows, _ = read_candidates()
         payload = {'schemaVersion':2,'mediaType':'application/vnd.oci.image.manifest.v1+json'}
@@ -144,6 +157,29 @@ class GoldBatchStopTests(unittest.TestCase):
         path = self.root / 'policy.json'
         path.write_text(json.dumps(value))
         return path
+
+    def test_five_minute_policy_forwards_mirror_and_stops_after_timeout(self):
+        path = self.bounded_policy()
+        value = json.loads(path.read_text())
+        value.update(version='gold30-execution-policy-v2', agent_timeout_seconds=300,
+                     apt_mirror='https://mirrors.aliyun.com/ubuntu/')
+        path.write_text(json.dumps(value))
+        def execute(args, log, timeout, env=None):
+            self.commands.append(args)
+            if args[2] == 'harness.runtime.prepare_images':
+                self.assertEqual(args[args.index('--apt-mirror') + 1], value['apt_mirror'])
+            elif args[2] == 'harness.runtime.run_gold_task':
+                config = json.loads(Path(args[args.index('--config') + 1]).read_text())
+                self.assertEqual(config['agent_timeout_seconds'], 300)
+                self.write_run(status='failed', termination_reason='AgentWallClockTimeout')
+                return 1
+            else:
+                self.fail('A timed-out task must not reach grading or the next task')
+            return 0
+        with patch('harness.batch_run.bounded_command', side_effect=execute):
+            result = self.build(execution_policy=path)
+        self.assert_stopped_at_first(result)
+        self.assertEqual(len(self.commands), 2)
 
     def test_bounded_policy_stops_on_any_failed_run_and_does_not_retry_it(self):
         policy = self.bounded_policy()

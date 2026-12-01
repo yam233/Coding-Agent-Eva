@@ -184,6 +184,8 @@ SWE-bench衍生候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则�
 
 ## 实验记录索引
 
+- 2026-12-01（Asia/Shanghai）：新增后续运行策略 `config/execution-gold30-v3.json`，按用户确认将Agent执行上限设为300秒，超时停批定位。原始候选30条、官方判分实现及历史预算不改写；新实验只读复用2条已有有效官方结果，混合预算不能用于统一条件成功率比较。环境源诊断与恢复规则见[有界执行说明](docs/reliable-execution.md)。未新增或修改衍生数据集。
+
 | 日期（Asia/Shanghai） | 记录 | 用途 |
 | --- | --- | --- |
 | 2026-11-28 | [OpenHands运行说明](docs/openhands.md) | 环境搭建、模型接入及底座验证 |

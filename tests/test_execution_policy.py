@@ -16,6 +16,22 @@ def policy():
 
 
 class ExecutionPolicyTests(unittest.TestCase):
+    def test_five_minute_policy_requires_bounded_agent_and_verified_mirror(self):
+        content = dict(policy(), version='gold30-execution-policy-v2',
+                       agent_timeout_seconds=300,
+                       apt_mirror='https://mirrors.aliyun.com/ubuntu/')
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'policy.json'
+            path.write_text(json.dumps(content))
+            actual, _ = batch_run.load_execution_policy(path)
+            self.assertEqual(batch_run.apply_execution_policy({}, actual)['agent_timeout_seconds'], 300)
+            for key, value in [('agent_timeout_seconds', 301),
+                               ('apt_mirror', 'https://unverified.invalid/ubuntu/')]:
+                with self.subTest(key=key):
+                    path.write_text(json.dumps(dict(content, **{key: value})))
+                    with self.assertRaises(ValueError):
+                        batch_run.load_execution_policy(path)
+
     def test_policy_applies_short_budgets_without_mutating_fixed_model_parameters(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / 'policy.json'

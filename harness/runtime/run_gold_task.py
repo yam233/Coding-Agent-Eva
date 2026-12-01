@@ -35,6 +35,10 @@ REQUIRED = ('derived_dataset', 'instance_id', 'platform', 'official_image', 'age
             'agent_timeout_seconds', 'evaluation_timeout_seconds', 'swebench_version')
 
 
+class AgentDeadlineExceeded(BaseException):
+    """Escape SDK retry handlers; a local deadline must stop the remote Agent."""
+
+
 def now():
     return datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()
 
@@ -197,6 +201,10 @@ def archive_outputs(container_id, events, output, secret_values, timeout_seconds
 
 def finish_conversation(conversation, container_id, events, output, secret_values, report):
     """Do not delay interruption cleanup with optional output-copy operations."""
+    if report.get('deadline_stop'):
+        dump(output / 'tool-output-archive.json', {'status': 'skipped', 'files': [],
+            'reason': 'Deadline stopped the container; no post-deadline workspace reads or SDK close'})
+        return
     stopped = report.get('execution_status') == 'finished' or (
         report.get('partial_patch') is True and can_export_partial(
             report.get('termination_reason'), report.get('execution_status'), events))
@@ -221,6 +229,102 @@ def finish_conversation(conversation, container_id, events, output, secret_value
         report['tool_output_archive_error'] = type(exc).__name__
     finally:
         conversation.close()
+
+
+def task_prompt(row, cfg):
+    prompt = ('Fix the following issue in the repository /testbed. Inspect the code, implement the fix '
+              'and run relevant local tests. The existing test environment uses '
+              '/opt/miniconda3/envs/testbed/bin/python. Do not commit your changes. '
+              'Do not fetch external solutions or reference patches. Leave your final changes '
+              'in the working tree.')
+    if cfg.get('model_transport'):
+        prompt += (f" You have a total wall-clock budget of {cfg['agent_timeout_seconds']} seconds "
+                   'for this task, including model calls and tool execution. Prioritize focused investigation, '
+                   'a minimal fix and targeted tests; avoid running a whole repository test suite when it '
+                   'cannot fit the budget. Finish your response before the deadline and report any tests '
+                   'you could not complete. The official evaluator runs separately after your submission.')
+    return prompt + '\n\n' + row['problem_statement']
+
+
+def stop_deadline_execution(relay, workspace, conversation, container_id, output, secret_values, report):
+    """Stop owned work first; no live REST refresh, patch extraction or SDK stop."""
+    started = time.monotonic()
+    result = {'container_removed': False, 'diagnostic_only': True,
+              'reason': report.get('deadline_reason', report.get('termination_reason', 'AgentWallClockTimeout')),
+              'remove_timeout_seconds': 10, 'verify_timeout_seconds': 5}
+    report.update(status='failed', partial_patch=False, execution_status='interrupted_unverified',
+                  deadline_stop=result, container_cleanup='unverified', termination_reason=result['reason'])
+    try:
+        if relay is not None:
+            relay.stop_processing()
+            result['model_calls_cancelled'] = True
+    except Exception as exc:
+        result['relay_stop_error'] = type(exc).__name__
+    try:
+        if not re.fullmatch('[0-9a-f]{64}', container_id):
+            raise ValueError('Invalid owned container ID')
+        removed = subprocess.run(['docker', 'rm', '--force', container_id],
+                                 capture_output=True, text=True, timeout=10)
+        result['remove_exit_code'] = removed.returncode
+        query = subprocess.run(['docker', 'ps', '-aq', '--no-trunc', '--filter', f'id={container_id}'],
+                               capture_output=True, text=True, timeout=5)
+        result['verify_exit_code'] = query.returncode
+        if query.returncode == 0 and container_id not in query.stdout.splitlines():
+            result['container_removed'] = True
+            report['container_cleanup'] = 'passed'
+    except Exception as exc:
+        result['stop_error'] = type(exc).__name__
+    finally:
+        # SDK 1.64.1 DockerWorkspace.cleanup uses docker stop with no timeout.
+        # This run owns cleanup now, even if the daemon failed to confirm it.
+        # Keep the exact ID in run.json; unverified cleanup stops the whole batch.
+        workspace._container_id = None
+        workspace._stop_logs.set()
+        conversation._cleanup_initiated = True
+        conversation._cleanup_complete = True
+        try:
+            if conversation._ws_client is not None:
+                conversation._ws_client.stop()  # pinned SDK: local thread join <= 5s
+                conversation._ws_client = None
+        except Exception as exc:
+            result['local_callback_stop_error'] = type(exc).__name__
+    from harness.runtime.failure_evidence import capture_failure
+    report['failure_evidence'] = capture_failure(container_id, report['base_commit'], output,
+                                               secret_values, verified_stopped=False)
+    result['elapsed_seconds'] = round(time.monotonic() - started, 4)
+
+
+def run_agent_phase(conversation, prompt, cfg, report, recorded, on_deadline, secret_values=()):
+    try:
+        try:
+            conversation.send_message(prompt)
+            conversation.run(timeout=cfg['agent_timeout_seconds'])
+            report['execution_status'] = conversation.state.execution_status.value
+            if report['execution_status'] != 'finished':
+                raise RuntimeError('Run returned without a finished execution state')
+            report['termination_reason'] = 'completed'
+        except Exception as exc:
+            # SDK 1.64.1 wraps its local wait timeout in ConversationRunError.
+            # That timeout does not stop remote tools, so own cleanup immediately.
+            if cfg.get('model_transport') and (isinstance(exc, TimeoutError) or
+                    isinstance(getattr(exc, 'original_exception', None), TimeoutError)):
+                report['termination_reason'] = 'AgentWallClockTimeout'
+                raise AgentDeadlineExceeded('AgentWallClockTimeout') from None
+            report.setdefault('termination_reason', type(exc).__name__)
+            report['agent_error'] = redact({'type': type(exc).__name__, 'message': str(exc)}, secret_values)
+            # The outer deadline handler also covers interruption during this
+            # refresh; it must not escape into unbounded SDK cleanup.
+            conversation.state.refresh_from_server()
+            state = conversation.state.execution_status.value
+            report['execution_status'] = state
+            if not can_export_partial(report['termination_reason'], state, recorded):
+                raise RuntimeError('Agent interrupted without a verified safe partial snapshot') from exc
+            report['partial_patch'] = True
+    except AgentDeadlineExceeded as exc:
+        reason = str(exc) or 'AgentWallClockTimeout'
+        report.update(termination_reason=reason, deadline_reason=reason)
+        on_deadline()
+        raise RuntimeError('Agent deadline reached; stopped owned execution without a submission') from None
 
 
 def execute(config_path, output, model_alias='flash'):
@@ -262,16 +366,15 @@ def execute(config_path, output, model_alias='flash'):
     report['source_sha256'] = {str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p): sources[str(p)]
                                for p, _ in snapshots}
     dump(output / 'task.json', row)
-    prompt = ('Fix the following issue in the repository /testbed. Inspect the code, implement the fix '
-              'and run relevant local tests. The existing test environment uses '
-              '/opt/miniconda3/envs/testbed/bin/python. Do not commit your changes. '
-              'Do not fetch external solutions or reference patches. Leave your final changes '
-              'in the working tree.\n\n' + row['problem_statement'])
+    prompt = task_prompt(row, cfg)
+    report['task_prompt_version'] = 'coding-gold-budget-prompt-v2' if cfg.get('model_transport') else 'coding-gold-task-prompt-v1'
+    report['task_prompt_sha256'] = sha(prompt.encode('utf-8'))
     (output / 'issue.md').write_text(prompt, encoding='utf-8')
     counts, recorded = Counter(), []
     stream = (output / 'events.jsonl').open('w', encoding='utf-8')
     secret_values, container_id, relay = [], None, None
     relay_started = False
+    phase_active = False
     started_mono, last_event_mono = None, time.monotonic()
     old_key = os.environ.get('OH_SESSION_API_KEYS_0')
     previous_term = None
@@ -285,6 +388,8 @@ def execute(config_path, output, model_alias='flash'):
 
     def cancelled(signum, frame):
         report['termination_reason'] = 'CoordinatorCancellation'
+        if relay_started and phase_active:
+            raise AgentDeadlineExceeded('CoordinatorCancellation')
         raise TimeoutError('Coordinator requested immediate stop')
 
     def on_event(event):
@@ -293,10 +398,12 @@ def execute(config_path, output, model_alias='flash'):
         payload = redact(event.model_dump(mode='json'), secret_values)
         counts[payload['kind']] += 1
         recorded.append(payload)
-        if payload['kind'] == 'ConversationStateUpdateEvent' and payload.get('key') == 'execution_status':
+        if (payload['kind'] == 'ConversationStateUpdateEvent' and payload.get('key') == 'execution_status'
+                and not report.get('deadline_reason') and not report.get('deadline_stop')):
             report['execution_status'] = payload['value']
         if payload['kind'] == 'ConversationErrorEvent':
-            report['termination_reason'] = payload['code']
+            if not report.get('deadline_reason') and not report.get('deadline_stop'):
+                report['termination_reason'] = payload['code']
             report.setdefault('conversation_errors', []).append(payload)
         stream.write(json.dumps(payload, ensure_ascii=False) + '\n'); stream.flush()
 
@@ -304,6 +411,8 @@ def execute(config_path, output, model_alias='flash'):
         reason = execution_deadline_reason(started_mono, last_event_mono, time.monotonic(), cfg)
         if reason:
             report['termination_reason'] = reason
+            if relay_started:
+                raise AgentDeadlineExceeded(reason)
             raise TimeoutError(reason)
         signal.alarm(1)
 
@@ -386,29 +495,25 @@ def execute(config_path, output, model_alias='flash'):
                 clean = workspace.execute_command('cd /testbed && git status --porcelain', timeout=30)
                 if clean.exit_code or clean.stdout.strip():
                     raise RuntimeError('Conversation initialization polluted the repository')
+                def abort_deadline():
+                    nonlocal phase_active
+                    phase_active = False
+                    signal.alarm(0)
+                    report['agent_elapsed_seconds'] = round(time.monotonic() - started_mono, 4)
+                    report['agent_deadline_triggered_at'] = now()
+                    stop_deadline_execution(relay, workspace, conversation, container_id,
+                                            output, secret_values, report)
                 previous = signal.signal(signal.SIGALRM, timeout_handler)
                 started_mono = last_event_mono = time.monotonic()
+                phase_active = True
+                report['agent_started_at'] = now()
                 checkpoint('agent_running')
                 signal.alarm(1)
                 try:
-                    conversation.send_message(prompt)
-                    conversation.run(timeout=cfg['agent_timeout_seconds'])
-                    report['execution_status'] = conversation.state.execution_status.value
-                    if report['execution_status'] != 'finished':
-                        raise RuntimeError('Run returned without a finished execution state')
-                    report['termination_reason'] = 'completed'
-                except Exception as exc:
-                    report.setdefault('termination_reason', type(exc).__name__)
-                    report['agent_error'] = redact({'type': type(exc).__name__, 'message': str(exc)}, secret_values)
-                    # Fresh server state, plus a structured native budget event and paired tools,
-                    # is required. A local HTTP or wall-time timeout is never sufficient.
-                    conversation.state.refresh_from_server()
-                    state = conversation.state.execution_status.value
-                    report['execution_status'] = state
-                    if not can_export_partial(report['termination_reason'], state, recorded):
-                        raise RuntimeError('Agent interrupted without a verified safe partial snapshot') from exc
-                    report['partial_patch'] = True
+                    run_agent_phase(conversation, prompt, cfg, report, recorded, abort_deadline, secret_values)
                 finally:
+                    phase_active = False
+                    report.setdefault('agent_elapsed_seconds', round(time.monotonic() - started_mono, 4))
                     signal.alarm(0); signal.signal(signal.SIGALRM, previous)
                 patch_result = workspace.execute_command(f'cd /testbed && git add -N . && git diff --binary {base}', timeout=90)
                 if patch_result.exit_code:
@@ -433,7 +538,7 @@ def execute(config_path, output, model_alias='flash'):
             except Exception as exc:
                 report['status'] = 'failed'
                 report['relay_shutdown_error'] = type(exc).__name__
-        if container_id:
+        if container_id and not report.get('deadline_stop'):
             try:
                 ensure_container_removed(container_id)
                 report['container_cleanup'] = 'passed'

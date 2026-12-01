@@ -230,6 +230,10 @@ class ModelRelay:
                 provided = self.headers.get('Authorization', '')
                 if not provided.isascii() or not hmac.compare_digest(provided, 'Bearer ' + owner.token):
                     return reject(401, 'authentication')
+                with owner._lock:
+                    stopped = owner._closing
+                if stopped:
+                    return reject(503, 'execution_stopped')
                 try:
                     size = int(self.headers.get('Content-Length', '0'))
                 except ValueError:
@@ -265,9 +269,12 @@ class ModelRelay:
                         headers[key] = value
                 with owner._lock:
                     if owner._closing:
-                        return self.respond(*owner._error(503, diagnostic_id))
-                    future = asyncio.run_coroutine_threadsafe(owner._bounded(body, headers, diagnostic_id), owner._loop)
-                    owner._pending.add(future)
+                        future = None
+                    else:
+                        future = asyncio.run_coroutine_threadsafe(owner._bounded(body, headers, diagnostic_id), owner._loop)
+                        owner._pending.add(future)
+                if future is None:
+                    return reject(503, 'execution_stopped')
                 try:
                     result = future.result(timeout=owner.budget + 1)
                 except concurrent.futures.TimeoutError:
@@ -302,14 +309,18 @@ class ModelRelay:
         self._server_thread.start()
         return self
 
-    def __exit__(self, *args):
+    def stop_processing(self):
+        """Immediately reject new model calls and cancel every in-flight call."""
         with self._lock:
             self._closing = True
             pending = list(self._pending)
-        self._server.shutdown()
-        self._server.server_close()
         for future in pending:
             future.cancel()
+
+    def __exit__(self, *args):
+        self.stop_processing()
+        self._server.shutdown()
+        self._server.server_close()
 
         async def drain():
             tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]

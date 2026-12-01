@@ -6,12 +6,15 @@ import importlib
 import importlib.util
 import io
 import json
+import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import warnings
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
@@ -184,7 +187,9 @@ class PrepareImagesTests(unittest.TestCase):
         path, row = registry_fixture(self.root)
         official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
                     'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
-        agent = dict(official, Id='agent-id', Config={'Env': ['SAFE=1']})
+        recipe = self.api.agent_recipe(row, None, self.api.Budget(5))
+        agent = dict(official, Id='agent-id', Config={'Env': ['SAFE=1'], 'Labels': {
+            self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: ''}})
         with patch.object(self.api, 'inspect_image', side_effect=[official, agent]), \
                 patch.object(self.api, 'run_command', side_effect=AssertionError('must not build or download')), \
                 redirect_stdout(io.StringIO()):
@@ -256,18 +261,230 @@ class PrepareImagesTests(unittest.TestCase):
         (self.root / 'config').mkdir()
         (self.root / 'config/swebench-agent-binary.json').write_text(json.dumps({
             'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}))
+        dockerfile = self.root / 'docker/swebench-agent/Dockerfile'
+        dockerfile.parent.mkdir(parents=True)
+        dockerfile.write_text('# fixture build recipe\n')
         def command(args, *unused, **kwargs):
             if args[1:3] == ['buildx', 'du']:
                 return subprocess.CompletedProcess(args, 0, '{"ID":"preexisting","Reclaimable":true}\n', '')
             raise subprocess.TimeoutExpired('docker build', .1)
         with patch.object(self.api, 'ROOT', self.root), \
                 patch.object(self.api, 'inspect_image', side_effect=[official, None]), \
-                patch.object(self.api, 'run_command', side_effect=command), redirect_stdout(io.StringIO()):
+                patch.object(self.api, 'run_command', side_effect=command), \
+                patch.object(self.api, 'run_build', side_effect=subprocess.TimeoutExpired('docker build', .1)), \
+                redirect_stdout(io.StringIO()):
             with self.assertRaises(subprocess.TimeoutExpired):
                 self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5)
         report = json.loads(next((self.root / 'case').glob('image-preparation-*.json')).read_text())
         self.assertEqual(report['build_cache_before_ids'], ['preexisting'])
         self.assertEqual(report['created_cache_ids'], [])
+
+    def test_recipe_requires_matching_dockerfile_and_explicit_mirror_labels(self):
+        path, row = registry_fixture(self.root)
+        recipe = self.api.agent_recipe(row, None, self.api.Budget(5))
+        mirror_recipe = self.api.agent_recipe(row, self.api.APT_MIRROR, self.api.Budget(5))
+        self.assertNotEqual(recipe['sha256'], mirror_recipe['sha256'])
+        labels = {self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: ''}
+        self.assertTrue(self.api.recipe_matches({'Config': {'Labels': labels}}, recipe))
+        self.assertFalse(self.api.recipe_matches({'Config': {'Labels': labels}}, mirror_recipe))
+        self.assertFalse(self.api.recipe_matches({'Config': {}}, recipe))
+        with self.assertRaises(ValueError):
+            self.api.agent_recipe(row, 'http://unapproved.example/ubuntu', self.api.Budget(5))
+
+    def test_apt_network_detector_requires_real_fetch_error_context(self):
+        self.assertIsNotNone(getattr(self.api, 'AptFailureDetector', None))
+        detector = self.api.AptFailureDetector()
+        ordinary = ['#6 0.1 RUN echo "502 Bad Gateway"', '#6 0.2 documentation: DNS TLS 503',
+                    '#6 0.3 echo "Err:1 https://example.invalid jammy InRelease"', '#6 0.4 502 Bad Gateway']
+        for line in ordinary:
+            self.assertIsNone(detector.feed(line))
+        cases = [('502 Bad Gateway [IP: 1.2.3.4 7890]', 'http_502'),
+                 ('503 Service Unavailable', 'http_503'),
+                 ("Temporary failure resolving 'archive.ubuntu.com'", 'dns'),
+                 ('Certificate verification failed: The certificate is NOT trusted.', 'tls')]
+        for detail, wanted in cases:
+            detector = self.api.AptFailureDetector()
+            self.assertIsNone(detector.feed('#6 0.1 Err:1 https://archive.ubuntu.com/ubuntu jammy InRelease'))
+            self.assertEqual(detector.feed('#6 0.2   ' + detail), wanted)
+        detector = self.api.AptFailureDetector()
+        self.assertEqual(detector.feed('#8 1.2 W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/jammy/InRelease  Could not handshake: TLS connection terminated'), 'tls')
+
+    def test_apt_error_cancels_only_owned_build_process_group_promptly(self):
+        self.assertIsNotNone(getattr(self.api, 'run_build', None))
+        log = self.root / 'build.log'
+        child_pid_file = self.root / 'child.pid'
+        program = ('import subprocess,sys,time,pathlib; '
+                   'child=subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"]); '
+                   f'pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid)); '
+                   'print("#6 0.1 Err:1 https://archive.ubuntu.com/ubuntu jammy InRelease",flush=True); '
+                   'print("#6 0.2   502 Bad Gateway [IP: 1.2.3.4 7890]",flush=True); time.sleep(30)')
+        start = time.monotonic()
+        with self.assertRaises(self.api.AptFetchError):
+            self.api.run_build([sys.executable, '-c', program], self.api.Budget(10), log)
+        self.assertLess(time.monotonic() - start, 3)
+        group = json.loads(log.read_text().splitlines()[0])['process_group']
+        # The owned grandchild must not be left running after cancelling its parent.
+        for _ in range(20):
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(.05)
+        else:
+            self.fail('Owned process group remains after APT failure')
+        self.assertTrue(child_pid_file.exists())
+
+    def test_build_budget_timeout_cancels_owned_process_group(self):
+        self.assertIsNotNone(getattr(self.api, 'run_build', None))
+        log = self.root / 'timeout-build.log'
+        with self.assertRaises(TimeoutError):
+            self.api.run_build([sys.executable, '-c', 'import time; time.sleep(30)'], self.api.Budget(.15), log)
+        group = json.loads(log.read_text().splitlines()[0])['process_group']
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(group, 0)
+
+    def test_build_keyboard_interrupt_also_cancels_owned_group(self):
+        self.assertIsNotNone(getattr(self.api, 'run_build', None))
+        log = self.root / 'interrupted-build.log'
+        class InterruptedBudget(self.api.Budget):
+            calls = 0
+            def remaining(self):
+                self.calls += 1
+                if self.calls >= 2:
+                    raise KeyboardInterrupt()
+                return super().remaining()
+        with self.assertRaises(KeyboardInterrupt):
+            self.api.run_build([sys.executable, '-c', 'import time; time.sleep(30)'], InterruptedBudget(10), log)
+        group = json.loads(log.read_text().splitlines()[0])['process_group']
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(group, 0)
+
+    def test_build_alarm_cancels_group_before_propagating_timeout(self):
+        log = self.root / 'alarm-build.log'
+        budget = self.api.Budget(.15)
+        with warnings.catch_warnings(record=True) as emitted:
+            warnings.simplefilter('always', ResourceWarning)
+            with self.assertRaises(TimeoutError), self.api.wall_deadline(budget):
+                self.api.run_build([sys.executable, '-c', 'import time; time.sleep(30)'], budget, log)
+        self.assertFalse([warning for warning in emitted if warning.category is ResourceWarning])
+        group = json.loads(log.read_text().splitlines()[0])['process_group']
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(group, 0)
+
+    def test_cached_agent_with_wrong_recipe_forces_a_new_build(self):
+        path, row = registry_fixture(self.root)
+        official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
+                    'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
+        binary = self.root / '.cache/agent-binary-context/usr/local/bin/openhands-agent-server'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'fixture binary')
+        (self.root / 'config').mkdir()
+        (self.root / 'config/swebench-agent-binary.json').write_text(json.dumps({
+            'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}))
+        dockerfile = self.root / 'docker/swebench-agent/Dockerfile'
+        dockerfile.parent.mkdir(parents=True)
+        dockerfile.write_text('# current build recipe\n')
+        cached = dict(official, Id='old-agent', Config={'Labels': {self.api.RECIPE_LABEL: 'old-recipe'}})
+        built = dict(official, Id='new-agent')
+        commands = []
+        def build(args, *unused):
+            commands.append(args)
+            args_values = {arg.split('=', 1)[0]: arg.split('=', 1)[1] for arg in args if '=' in arg}
+            built['Config'] = {'Labels': {self.api.RECIPE_LABEL: args_values['HARNESS_RECIPE_SHA256'],
+                                        self.api.MIRROR_LABEL: args_values['APT_MIRROR']}}
+            return subprocess.CompletedProcess(args, 0)
+        with patch.object(self.api, 'ROOT', self.root), \
+                patch.object(self.api, 'inspect_image', side_effect=[official, cached, built]), \
+                patch.object(self.api, 'run_command', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+                patch.object(self.api, 'run_build', side_effect=build), redirect_stdout(io.StringIO()):
+            result = self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5,
+                                      apt_mirror='https://mirrors.aliyun.com/ubuntu/')
+        self.assertEqual(result['status'], 'ready')
+        self.assertEqual(result['agent_image_id'], 'new-agent')
+        self.assertEqual(result['cached_agent_rejected'], 'build_recipe_or_mirror_mismatch')
+        self.assertEqual(len(commands), 1)
+        self.assertIn('APT_MIRROR=https://mirrors.aliyun.com/ubuntu/', commands[0])
+        self.assertIn('--progress=plain', commands[0])
+
+    def test_sigterm_to_helper_cancels_its_separate_build_group(self):
+        log = self.root / 'sigterm-build.log'
+        code = ('import sys; from pathlib import Path; '
+                'from harness.runtime.prepare_images import Budget,wall_deadline,run_build\n'
+                'budget=Budget(20)\n'
+                'with wall_deadline(budget):\n'
+                f' run_build([sys.executable,"-c","import time; time.sleep(30)"],budget,Path({str(log)!r}))\n')
+        helper = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, start_new_session=True)
+        group = None
+        try:
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                if log.exists() and log.stat().st_size:
+                    group = json.loads(log.read_text().splitlines()[0])['process_group']
+                    break
+                time.sleep(.02)
+            self.assertIsNotNone(group, 'Helper did not start its child build')
+            os.killpg(helper.pid, signal.SIGTERM)
+            helper.communicate(timeout=3)
+            self.assertNotEqual(helper.returncode, 0)
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(group, 0)
+        finally:
+            for owned_group in (group, helper.pid):
+                if owned_group is not None:
+                    try:
+                        os.killpg(owned_group, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            helper.communicate(timeout=2)
+
+    def test_cleanup_defers_second_signal_with_a_live_heartbeat_thread(self):
+        for second_signal in (signal.SIGALRM, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=second_signal):
+                log = self.root / f'second-{second_signal}.log'
+                marker = self.root / f'second-{second_signal}.terminating'
+                report = self.root / f'second-{second_signal}.json'
+                child = ('import signal,time,pathlib\n'
+                         f'signal.signal(signal.SIGTERM,lambda *unused:pathlib.Path({str(marker)!r}).touch())\n'
+                         'print("Err:1 https://archive.ubuntu.com/ubuntu jammy InRelease",flush=True)\n'
+                         'print("  502 Bad Gateway",flush=True)\n'
+                         'time.sleep(30)\n')
+                code = ('import sys,json,threading; from pathlib import Path\n'
+                        'from harness.runtime.prepare_images import Budget,wall_deadline,run_build\n'
+                        'stop=threading.Event()\n'
+                        'threading.Thread(target=lambda:stop.wait(10),daemon=True).start()\n'
+                        'budget=Budget(10)\n'
+                        'try:\n'
+                        ' with wall_deadline(budget):\n'
+                        f'  run_build([sys.executable,"-c",{child!r}],budget,Path({str(log)!r}))\n'
+                        'except BaseException as error:\n'
+                        f' Path({str(report)!r}).write_text(json.dumps({{"error":type(error).__name__,"cleanup":getattr(error,"owned_process_cleanup",None)}}))\n'
+                        'finally:\n'
+                        ' stop.set()\n')
+                helper = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, start_new_session=True)
+                group = None
+                try:
+                    until = time.monotonic() + 3
+                    while time.monotonic() < until and not marker.exists():
+                        time.sleep(.01)
+                    self.assertTrue(marker.exists(), 'Build child did not enter cancellation')
+                    group = json.loads(log.read_text().splitlines()[0])['process_group']
+                    os.kill(helper.pid, second_signal)
+                    helper.communicate(timeout=3)
+                    value = json.loads(report.read_text())
+                    self.assertEqual(value['error'], 'AptFetchError')
+                    self.assertTrue(value['cleanup']['group_absent'])
+                    with self.assertRaises(ProcessLookupError):
+                        os.killpg(group, 0)
+                finally:
+                    for owned_group in (group, helper.pid):
+                        if owned_group is not None:
+                            try:
+                                os.killpg(owned_group, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                    helper.communicate(timeout=2)
 
 
 if __name__ == '__main__':

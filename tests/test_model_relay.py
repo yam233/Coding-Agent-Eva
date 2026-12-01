@@ -205,6 +205,27 @@ class ModelRelayTests(unittest.TestCase):
         self.assertFalse(client.is_alive())
         self.assertEqual(outcome[0][0], 503)
 
+    def test_stop_processing_cancels_inflight_and_rejects_new_calls_before_close(self):
+        self.delay = 2
+        with self.relay(request_budget_seconds=3) as relay:
+            outcome = []
+            client = threading.Thread(target=lambda: outcome.append(self.call(relay)), daemon=True)
+            client.start()
+            deadline = time.monotonic() + 1
+            while not self.requests and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertTrue(self.requests)
+            started = time.monotonic()
+            relay.stop_processing()
+            client.join(timeout=0.5)
+            self.assertLess(time.monotonic() - started, 0.8)
+            self.assertFalse(client.is_alive())
+            self.assertEqual(outcome[0][0], 503)
+            self.assertEqual(self.call(relay)[0], 503)
+            self.assertEqual(len(self.requests), 1)
+        records = [json.loads(line) for line in (self.root / 'model-requests.jsonl').read_text().splitlines()]
+        self.assertTrue(any(row.get('reason') == 'execution_stopped' for row in records))
+
     def test_non_ascii_token_is_rejected_without_upstream_request(self):
         with self.relay(request_budget_seconds=1) as relay:
             self.assertEqual(self.call(relay, token='wrong-é')[0], 401)

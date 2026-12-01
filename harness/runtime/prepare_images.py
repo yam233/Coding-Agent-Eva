@@ -15,6 +15,7 @@ import math
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
 import subprocess
 import tarfile
@@ -29,10 +30,23 @@ from harness.common.paths import ROOT
 
 CHUNK_BYTES = 16 * 1024 * 1024
 ARCHIVE_REPORT_GLOB = 'outputs/*/recovery-*/oci-{instance_id}-download*.json'
+APT_MIRROR = 'https://mirrors.aliyun.com/ubuntu/'
+RECIPE_LABEL = 'org.coding-agent-eval.build-recipe-sha256'
+MIRROR_LABEL = 'org.coding-agent-eval.apt-mirror'
 
 
 class PreparationTimeout(TimeoutError):
     """The complete image-preparation budget, not one request budget, expired."""
+
+
+class PreparationTerminated(KeyboardInterrupt):
+    """An external SIGTERM requests cleanup before the helper exits."""
+
+
+class AptFetchError(RuntimeError):
+    def __init__(self, kind):
+        self.kind = kind
+        super().__init__('APT fetch failed: ' + kind)
 
 
 class Budget:
@@ -59,17 +73,22 @@ def wall_deadline(budget):
     if threading.current_thread() is not threading.main_thread() or not hasattr(signal, 'setitimer'):
         raise RuntimeError('Bounded image preparation requires the POSIX main thread; use its CLI')
     previous = signal.getsignal(signal.SIGALRM)
+    previous_term = signal.getsignal(signal.SIGTERM)
     if signal.getitimer(signal.ITIMER_REAL)[0]:
         raise RuntimeError('Cannot replace an existing process alarm')
     def expire(signum, frame):
         raise PreparationTimeout('Image preparation deadline exceeded')
+    def terminate(signum, frame):
+        raise PreparationTerminated('Image preparation received SIGTERM')
     signal.signal(signal.SIGALRM, expire)
+    signal.signal(signal.SIGTERM, terminate)
     signal.setitimer(signal.ITIMER_REAL, budget.remaining())
     try:
         yield
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+        signal.signal(signal.SIGTERM, previous_term)
 
 
 def now():
@@ -151,6 +170,180 @@ def verify_agent(record, image):
 
 def image_summary(image):
     return {key: image[key] for key in ('Id', 'Architecture', 'Os', 'Created', 'Descriptor', 'RootFS') if key in image}
+
+
+def agent_recipe(record, apt_mirror, budget):
+    if apt_mirror not in (None, APT_MIRROR):
+        raise ValueError('Unsupported APT mirror')
+    binary = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())
+    fields = {'version': 'agent-image-recipe-v1', 'official_image': record['pinned_ref'],
+              'dockerfile_sha256': digest(ROOT / 'docker/swebench-agent/Dockerfile', budget),
+              'binary_sha256': binary['binary_sha256'], 'apt_mirror': apt_mirror or ''}
+    return dict(fields, sha256=hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest())
+
+
+def recipe_matches(image, recipe):
+    labels = image.get('Config', {}).get('Labels') or {}
+    return labels.get(RECIPE_LABEL) == recipe['sha256'] and labels.get(MIRROR_LABEL) == recipe['apt_mirror']
+
+
+class AptFailureDetector:
+    """Recognize only APT fetch diagnostics, including BuildKit's two-line Err format."""
+    def __init__(self):
+        self.pending_step = None
+
+    def feed(self, line):
+        prefix = re.match(r'^(#\d+)\s+\d+(?:\.\d+)?\s+(.*)$', line.strip())
+        step, text = (prefix[1], prefix[2].strip()) if prefix else ('apt', line.strip())
+        fetch = re.match(r'^(?:Err:\d+|[EW]: Failed to fetch)\s+https?://\S+(.*)$', text)
+        if fetch:
+            self.pending_step = step
+            detail = fetch[1]
+        elif self.pending_step == step:
+            detail = text
+            self.pending_step = None
+        else:
+            return None
+        if re.search(r'\b502\s+Bad Gateway\b', detail, re.I):
+            return 'http_502'
+        if re.search(r'\b503\s+Service Unavailable\b', detail, re.I):
+            return 'http_503'
+        if re.search(r'\b(?:Temporary failure resolving|Could not resolve)\b', detail, re.I):
+            return 'dns'
+        if re.search(r'\b(?:Could not handshake|Certificate verification failed|TLS connection|SSL connection)\b', detail, re.I):
+            return 'tls'
+        if re.search(r'\b(?:Could not connect|Connection timed out|Connection failed)\b', detail, re.I):
+            return 'connection'
+        return None
+
+
+def _cancel_group(process):
+    """The build client owns a fresh process group; never signal a parent/shared group."""
+    result = {'process_group': process.pid, 'term_sent': False, 'kill_sent': False}
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        result['term_sent'] = True
+    except ProcessLookupError:
+        pass
+    limit = time.monotonic() + 1
+    while time.monotonic() < limit:
+        process.poll()
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            # macOS can briefly report EPERM while a signalled child is exiting.
+            # Treat this as still present, poll/reap it, and keep the bounded wait.
+            pass
+        time.sleep(.05)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+            result['kill_sent'] = True
+        except ProcessLookupError:
+            pass
+    process.wait(timeout=1)
+    try:
+        os.killpg(process.pid, 0)
+        result['group_absent'] = False
+    except ProcessLookupError:
+        result['group_absent'] = True
+    except PermissionError:
+        result['group_absent'] = False
+    return result
+
+
+@contextmanager
+def _cleanup_signals(error):
+    """Defer process-wide control signals until bounded child cleanup completes.
+
+    Blocking only the main thread is insufficient when the heartbeat can receive
+    the signal: Python still runs that signal's handler on the main thread.
+    """
+    watched = (signal.SIGALRM, signal.SIGINT, signal.SIGTERM)
+    previous = {item: signal.getsignal(item) for item in watched}
+    pending = []
+    def defer(signum, frame):
+        if signum not in pending:
+            pending.append(signum)
+    for item in watched:
+        signal.signal(item, defer)
+    remaining, interval = signal.setitimer(signal.ITIMER_REAL, 0)
+    started = time.monotonic()
+    try:
+        yield pending
+    finally:
+        elapsed = time.monotonic() - started
+        for item, handler in previous.items():
+            signal.signal(item, handler)
+        if error is not None:
+            # The original failure remains authoritative; record later stop
+            # requests instead of letting them replace it or interrupt reaping.
+            error.deferred_signals = [signal.Signals(item).name for item in pending]
+        else:
+            if remaining:
+                if remaining <= elapsed:
+                    pending.append(signal.SIGALRM)
+                else:
+                    signal.setitimer(signal.ITIMER_REAL, remaining - elapsed, interval)
+            for item in pending:
+                handler = previous[item]
+                if callable(handler):
+                    handler(item, None)
+                elif handler == signal.SIG_DFL:
+                    signal.raise_signal(item)
+
+
+def run_build(args, budget, log):
+    """Stop a failed APT fetch immediately; always cancel owned children on interruption."""
+    budget.remaining()
+    process = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    error, detector, pending = None, AptFailureDetector(), b''
+    with Path(log).open('ab') as stream, selectors.DefaultSelector() as watcher:
+        stream.write((json.dumps({'started_at': now(), 'command': args, 'process_group': process.pid}) + '\n').encode())
+        stream.flush()
+        try:
+            watcher.register(process.stdout, selectors.EVENT_READ)
+            reading = True
+            while reading or process.poll() is None:
+                ready = watcher.select(min(.25, budget.remaining()))
+                if not ready:
+                    continue
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    watcher.unregister(process.stdout)
+                    reading = False
+                    continue
+                stream.write(chunk)
+                stream.flush()
+                pending += chunk
+                lines = pending.split(b'\n')
+                pending = lines.pop()
+                for line in lines:
+                    kind = detector.feed(line.decode('utf-8', errors='replace'))
+                    if kind:
+                        raise AptFetchError(kind)
+                if len(pending) > 1_000_000:
+                    pending = b''  # An unbounded non-APT log line is not a fetch diagnostic.
+            if pending:
+                kind = detector.feed(pending.decode('utf-8', errors='replace'))
+                if kind:
+                    raise AptFetchError(kind)
+            return subprocess.CompletedProcess(args, process.wait(timeout=budget.remaining()))
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            with _cleanup_signals(error):
+                if error is not None or process.poll() is None:
+                    cleanup = _cancel_group(process)
+                    stream.write((json.dumps({'owned_process_cleanup': cleanup}) + '\n').encode())
+                    stream.flush()
+                    if error is not None:
+                        error.owned_process_cleanup = cleanup
+                process.stdout.close()
 
 
 def run_command(args, budget, log=None, *, capture=False):
@@ -356,9 +549,10 @@ def _cache_records(budget):
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
 
-def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890', timeout=600):
+def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890', timeout=600, *, apt_mirror=None):
     budget = Budget(timeout)
     record, manifest, registry_sha = load_record(registry_path, instance_id)
+    recipe = agent_recipe(record, apt_mirror, budget)
     parsed = urlsplit(proxy_url)
     if (parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1') or parsed.username
             or parsed.password or parsed.path or parsed.query or parsed.fragment):
@@ -374,10 +568,11 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
     while (output / f'image-preparation-{number:03}.json').exists():
         number += 1
     audit_path = output / f'image-preparation-{number:03}.json'
-    audit = {'version': 'bounded-image-preparation-v1', 'instance_id': instance_id,
+    audit = {'version': 'bounded-image-preparation-v2', 'instance_id': instance_id,
              'started_at': now(), 'status': 'preparing', 'timeout_seconds': timeout,
              'registry_sha256': registry_sha, 'pinned_ref': record['pinned_ref'],
-             'proxy_url': proxy_url, 'network_errors': [], 'blobs': [], 'created_cache_ids': []}
+             'proxy_url': proxy_url, 'network_errors': [], 'blobs': [], 'created_cache_ids': [],
+             'build_recipe': recipe}
     images_path = output / 'images.json'
     old = json.loads(images_path.read_text()) if images_path.exists() else {}
     if old.get('pinned_ref', record['pinned_ref']) != record['pinned_ref']:
@@ -413,6 +608,9 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
             stage('inspect_agent')
             agent_tag = 'coding-agent-eval/gold30-' + instance_id.replace('__', '-') + ':v1'
             agent = inspect_image(agent_tag, budget)
+            if agent is not None and not recipe_matches(agent, recipe):
+                audit['cached_agent_rejected'] = 'build_recipe_or_mirror_mismatch'
+                agent = None
             if agent is None:
                 stage('build_agent')
                 binary = ROOT / '.cache/agent-binary-context/usr/local/bin/openhands-agent-server'
@@ -423,8 +621,10 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
                 audit['build_cache_before_ids'] = sorted(before)
                 save(audit_path, audit)
                 docker_proxy = f'http://host.docker.internal:{port}'
-                result = run_command(['docker', 'build', '--platform', 'linux/amd64', '--build-context',
+                result = run_build(['docker', 'build', '--progress=plain', '--platform', 'linux/amd64', '--build-context',
                     'agent=.cache/agent-binary-context', '--build-arg', 'TASK_IMAGE=' + record['pinned_ref'],
+                    '--build-arg', 'APT_MIRROR=' + recipe['apt_mirror'],
+                    '--build-arg', 'HARNESS_RECIPE_SHA256=' + recipe['sha256'],
                     '--build-arg', 'HTTP_PROXY=' + docker_proxy, '--build-arg', 'HTTPS_PROXY=' + docker_proxy,
                     '--build-arg', 'NO_PROXY=localhost,127.0.0.1,host.docker.internal',
                     '--metadata-file', str(output / 'image-build-metadata.json'), '-t', agent_tag,
@@ -436,9 +636,12 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
                     raise RuntimeError('Agent image build failed')
                 agent = inspect_image(agent_tag, budget)
             verify_agent(record, agent)
+            if not recipe_matches(agent, recipe):
+                raise ValueError('Prepared Agent image lacks the expected recipe/mirror labels')
             budget.remaining()
             images = {'pinned_ref': record['pinned_ref'], 'official': image_summary(official),
                       'agent': image_summary(agent), 'agent_image_tag': agent_tag,
+                      'build_recipe': recipe,
                       'created_cache_ids': sorted(set(old.get('created_cache_ids', [])) | set(audit['created_cache_ids']))}
             save(images_path, images)
             audit.update(status='ready', official_image_id=official['Id'], agent_image_id=agent['Id'])
@@ -446,6 +649,12 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
     except BaseException as exc:
         audit.update(status='needs_investigation', error_type=type(exc).__name__,
                      note='No automatic whole-task retry. Docker daemon completion may need inspection after interruption.')
+        if isinstance(exc, AptFetchError):
+            audit['apt_error_kind'] = exc.kind
+        if hasattr(exc, 'owned_process_cleanup'):
+            audit['owned_process_cleanup'] = exc.owned_process_cleanup
+        if getattr(exc, 'deferred_signals', None):
+            audit['deferred_signals'] = exc.deferred_signals
         raise
     finally:
         stop.set()
@@ -463,9 +672,11 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--proxy-url', default='http://127.0.0.1:7890')
     parser.add_argument('--timeout', type=float, default=600)
+    parser.add_argument('--apt-mirror', choices=[APT_MIRROR])
     args = parser.parse_args()
     try:
-        result = prepare(args.registry, args.instance_id, args.output, args.proxy_url, args.timeout)
+        result = prepare(args.registry, args.instance_id, args.output, args.proxy_url, args.timeout,
+                         apt_mirror=args.apt_mirror)
     except (Exception, KeyboardInterrupt) as exc:
         print(json.dumps({'status': 'needs_investigation', 'error_type': type(exc).__name__}), flush=True)
         return 1

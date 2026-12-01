@@ -131,12 +131,20 @@ def load_execution_policy(path):
     path = Path(path).resolve()
     raw = path.read_bytes()
     value = json.loads(raw)
-    limits = {'model_request_max_attempts': 3, 'model_request_budget_seconds': 115,
-              'agent_timeout_seconds': 600, 'idle_timeout_seconds': 300,
-              'image_prepare_timeout_seconds': 600, 'evaluation_timeout_seconds': 600}
-    if (not isinstance(value, dict) or set(value) != {*limits, 'version', 'proxy_url', 'first_instances'}
-            or value.get('version') != 'gold30-execution-policy-v1'):
+    if not isinstance(value, dict):
         raise ValueError('Unexpected execution policy schema')
+    five_minutes = value.get('version') == 'gold30-execution-policy-v2'
+    limits = {'model_request_max_attempts': 3, 'model_request_budget_seconds': 115,
+              'agent_timeout_seconds': 300 if five_minutes else 600, 'idle_timeout_seconds': 300,
+              'image_prepare_timeout_seconds': 600, 'evaluation_timeout_seconds': 600}
+    fields = {*limits, 'version', 'proxy_url', 'first_instances'}
+    if five_minutes:
+        fields.add('apt_mirror')
+    if (set(value) != fields
+            or value.get('version') not in ('gold30-execution-policy-v1', 'gold30-execution-policy-v2')):
+        raise ValueError('Unexpected execution policy schema')
+    if five_minutes and value['apt_mirror'] != 'https://mirrors.aliyun.com/ubuntu/':
+        raise ValueError('Execution policy requires the verified Ubuntu mirror')
     for key, cap in limits.items():
         if type(value[key]) is not int or not 0 < value[key] <= cap:
             raise ValueError('Execution policy budget outside bounded range: ' + key)
@@ -350,8 +358,11 @@ def cleanup_images(record, cfg, case, deadline_seconds=None):
     image_path = case / 'images.json'
     images = json.loads(image_path.read_text()) if image_path.exists() else {}
     for cache_id in images.get('created_cache_ids', []):
-        outcomes.append({'cache_id': cache_id, 'exit_code': remove(
-            ['docker', 'buildx', 'prune', '--force', '--filter', 'id=' + cache_id])})
+        code = remove(['docker', 'buildx', 'prune', '--force', '--filter', 'id=' + cache_id])
+        outcomes.append({'cache_id': cache_id, 'exit_code': code})
+        if deadline is not None and code:
+            dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes, 'status': 'unverified'})
+            raise RuntimeError('Task build cache cleanup failed')
     dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes})
 
 
@@ -486,6 +497,8 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=True, agent
                         '--timeout', str(policy['image_prepare_timeout_seconds'])]
                 if policy['proxy_url']:
                     args += ['--proxy-url', policy['proxy_url']]
+                if policy.get('apt_mirror'):
+                    args += ['--apt-mirror', policy['apt_mirror']]
                 code = invoke(args, case / 'image-prepare.log', policy['image_prepare_timeout_seconds'] + 15)
                 if code:
                     raise RuntimeError('Bounded image preparation failed; inspect image-prepare.log')

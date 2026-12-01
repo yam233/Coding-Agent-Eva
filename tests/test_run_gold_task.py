@@ -4,6 +4,8 @@ import importlib
 import importlib.util
 import json
 import os
+import signal
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -177,6 +179,120 @@ class RunGoldTaskTests(unittest.TestCase):
                 self.assertEqual(report['status'], 'failed')
                 self.assertFalse((Path(td) / 'predictions.jsonl').exists())
                 conversation.close.assert_called_once_with()
+
+    def test_deadline_escapes_sdk_exception_handlers_and_skips_fresh_state(self):
+        report = {'termination_reason': 'AgentWallClockTimeout'}
+        conversation = Mock()
+        order = []
+        def sdk_wait(**kwargs):
+            try:
+                raise self.api.AgentDeadlineExceeded('AgentWallClockTimeout')
+            except Exception:
+                order.append('swallowed_by_sdk')
+        conversation.run.side_effect = sdk_wait
+        with self.assertRaisesRegex(RuntimeError, 'deadline'):
+            self.api.run_agent_phase(conversation, 'prompt', {'agent_timeout_seconds': 300}, report, [],
+                                     lambda: order.append('abort'))
+        self.assertEqual(order, ['abort'])
+        conversation.state.refresh_from_server.assert_not_called()
+        self.assertNotEqual(report.get('status'), 'patch_exported')
+
+    def test_deadline_during_error_state_refresh_still_aborts_once(self):
+        conversation = Mock()
+        conversation.run.side_effect = RuntimeError('earlier remote error')
+        conversation.state.refresh_from_server.side_effect = self.api.AgentDeadlineExceeded('AgentWallClockTimeout')
+        abort = Mock()
+        with self.assertRaisesRegex(RuntimeError, 'deadline'):
+            self.api.run_agent_phase(conversation, 'prompt', {'agent_timeout_seconds': 300}, {}, [], abort)
+        abort.assert_called_once_with()
+        conversation.state.refresh_from_server.assert_called_once_with()
+
+    def test_sdk_wait_timeout_aborts_without_waiting_for_another_alarm(self):
+        wrapped = RuntimeError('SDK wait timeout')
+        wrapped.original_exception = TimeoutError('Remote run may still be active')
+        for error in (TimeoutError('Local wait limit'), wrapped):
+            with self.subTest(error=type(error).__name__):
+                conversation = Mock()
+                conversation.run.side_effect = error
+                abort = Mock()
+                report = {}
+                with self.assertRaisesRegex(RuntimeError, 'deadline'):
+                    self.api.run_agent_phase(conversation, 'prompt',
+                        {'agent_timeout_seconds': 300, 'model_transport': 'host-relay-v1'}, report, [], abort)
+                abort.assert_called_once_with()
+                conversation.state.refresh_from_server.assert_not_called()
+                self.assertEqual(report['termination_reason'], 'AgentWallClockTimeout')
+
+    def test_real_signal_interrupts_a_wait_that_catches_regular_exceptions(self):
+        conversation = Mock()
+        def wait(**kwargs):
+            try:
+                time.sleep(2)
+            except Exception:
+                self.fail('SDK-style Exception handler must not swallow the deadline')
+        conversation.run.side_effect = wait
+        def deadline(*args):
+            raise self.api.AgentDeadlineExceeded('AgentWallClockTimeout')
+        previous = signal.signal(signal.SIGALRM, deadline)
+        abort = Mock()
+        started = time.monotonic()
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.05)
+            with self.assertRaisesRegex(RuntimeError, 'deadline'):
+                self.api.run_agent_phase(conversation, 'prompt', {'agent_timeout_seconds': 300}, {}, [], abort)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        self.assertLess(time.monotonic() - started, 0.5)
+        abort.assert_called_once_with()
+
+    def test_deadline_stop_cancels_relay_before_bounded_container_removal(self):
+        order = []
+        relay = Mock()
+        relay.stop_processing.side_effect = lambda: order.append('relay_stop')
+        conversation = Mock()
+        conversation._ws_client = None
+        workspace = SimpleNamespace(_container_id='a' * 64, _stop_logs=Mock())
+        report = {'base_commit': 'b' * 40, 'termination_reason': 'AgentWallClockTimeout'}
+        def command(args, **kwargs):
+            self.assertLessEqual(kwargs['timeout'], 10)
+            order.append('remove' if args[1] == 'rm' else 'verify')
+            return subprocess.CompletedProcess(args, 0, '', '')
+        with tempfile.TemporaryDirectory() as td, patch.object(self.api.subprocess, 'run', side_effect=command):
+            self.api.stop_deadline_execution(relay, workspace, conversation, 'a' * 64, Path(td), [], report)
+            self.api.finish_conversation(conversation, 'a' * 64, [], Path(td), [], report)
+            self.assertFalse((Path(td) / 'predictions.jsonl').exists())
+        self.assertEqual(order, ['relay_stop', 'remove', 'verify'])
+        self.assertEqual(report['container_cleanup'], 'passed')
+        self.assertTrue(report['deadline_stop']['container_removed'])
+        self.assertIsNone(workspace._container_id)
+        self.assertTrue(conversation._cleanup_complete)
+        conversation.close.assert_not_called()
+        conversation.state.refresh_from_server.assert_not_called()
+
+    def test_deadline_cleanup_failure_stays_unverified_without_sdk_retry(self):
+        conversation = Mock()
+        conversation._ws_client = None
+        workspace = SimpleNamespace(_container_id='a' * 64, _stop_logs=Mock())
+        report = {'base_commit': 'b' * 40, 'termination_reason': 'AgentWallClockTimeout'}
+        with tempfile.TemporaryDirectory() as td, patch.object(self.api.subprocess, 'run',
+                side_effect=subprocess.TimeoutExpired('docker', 10)) as run:
+            self.api.stop_deadline_execution(Mock(), workspace, conversation, 'a' * 64, Path(td), [], report)
+            self.api.finish_conversation(conversation, 'a' * 64, [], Path(td), [], report)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(report['container_cleanup'], 'unverified')
+        self.assertFalse(report['deadline_stop']['container_removed'])
+        self.assertIsNone(workspace._container_id)
+        conversation.close.assert_not_called()
+
+    def test_budget_prompt_is_explicit_only_for_new_transport(self):
+        row = {'problem_statement': 'Original issue remains byte-for-byte.'}
+        legacy = self.api.task_prompt(row, {'agent_timeout_seconds': 300})
+        bounded = self.api.task_prompt(row, {'agent_timeout_seconds': 300, 'model_transport': 'host-relay-v1'})
+        self.assertNotIn('300 seconds', legacy)
+        self.assertIn('300 seconds', bounded)
+        self.assertIn('targeted tests', bounded)
+        self.assertTrue(bounded.endswith(row['problem_statement']))
 
 
 if __name__ == '__main__':
