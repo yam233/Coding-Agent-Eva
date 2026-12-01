@@ -46,6 +46,15 @@ class GoldBatchTests(unittest.TestCase):
                  {'ID':'busy','Reclaimable':False}]
         self.assertEqual(self.api.new_cache_ids(before, after), ['new'])
 
+    def test_cli_keeps_images_unless_cleanup_is_explicit(self):
+        for flags, expected in [([], False), (['--keep-images'], False), (['--cleanup-images'], True)]:
+            with self.subTest(flags=flags), patch.object(sys, 'argv',
+                    ['batch_run', '--registry', 'registry.json', '--output', 'output', *flags]), \
+                    patch.object(self.api, 'build', return_value={'recorded_runs': 0, 'planned': 30, 'states': {}}) as build, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(self.api.main(), 0)
+                self.assertIs(build.call_args.args[4], expected)
+
     def test_bounded_cleanup_rejects_failed_owned_cache_pruning(self):
         record = {'tag_ref': 'example/task:latest', 'pinned_ref': 'example/task@sha256:' + 'a' * 64,
                   'amd64_manifest': {'digest': 'sha256:' + 'a' * 64}}
@@ -157,6 +166,19 @@ class GoldBatchStopTests(unittest.TestCase):
         path = self.root / 'policy.json'
         path.write_text(json.dumps(value))
         return path
+
+    def test_default_api_retains_images_after_verifying_container_cleanup(self):
+        with patch.object(self.api, 'cleanup_images') as cleanup, \
+                patch.object(self.api, 'load_hard_grade', return_value={'status': 'resolved', 'resolved': True}), \
+                redirect_stdout(self.stdout):
+            result = self.api.build(self.registry, self.output, limit=1)
+        self.assertEqual(result['states'][self.keys[0]]['stage'], 'completed')
+        self.assertEqual(result['states'][self.keys[0]]['grader_container_cleanup'], 'passed')
+        cleanup.assert_not_called()
+        baseline = json.loads((self.output / 'experiment.json').read_text())
+        self.assertEqual(baseline['image_retention'], 'keep')
+        with self.assertRaisesRegex(ValueError, 'baseline changed'):
+            self.api.build(self.registry, self.output, limit=1, cleanup=True)
 
     def test_five_minute_policy_forwards_mirror_and_stops_after_timeout(self):
         path = self.bounded_policy()

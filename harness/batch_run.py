@@ -366,7 +366,7 @@ def cleanup_images(record, cfg, case, deadline_seconds=None):
     dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes})
 
 
-def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_environment=None,
+def build(registry_path, output, model='flash', limit=None, cleanup=False, agent_environment=None,
           execution_policy=None, seed_run_map=None):
     if seed_run_map is not None and execution_policy is None:
         raise ValueError('Historical reuse requires an explicit execution policy')
@@ -377,7 +377,7 @@ def build(registry_path, output, model='flash', limit=None, cleanup=True, agent_
                       execution_policy, seed_run_map)
 
 
-def _build(registry_path, output, model='flash', limit=None, cleanup=True, agent_environment=None,
+def _build(registry_path, output, model='flash', limit=None, cleanup=False, agent_environment=None,
            execution_policy=None, seed_run_map=None):
     registry_path, output = Path(registry_path).resolve(), Path(output).resolve()
     if output.is_relative_to(ROOT / 'data'):
@@ -394,6 +394,7 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=True, agent
     baseline = {'version': 'coding-gold30-execution-v1', 'registry_path': str(registry_path),
                 'registry_sha256': digest(registry_path), 'candidate_manifest_sha256': digest(OUTPUT / 'manifest.json'),
                 'model_alias': model, 'temperature': 0, 'num_instances': 30,
+                'image_retention': 'cleanup_after_task' if cleanup else 'keep',
                 'source_files_sha256': {str(ROOT / p): digest(ROOT / p) for p in (
                     'harness/batch_run.py', 'harness/runtime/run_gold_task.py', 'harness/grading/grade_swebench.py',
                     'docker/swebench-agent/Dockerfile', 'config/openhands.json')},
@@ -581,13 +582,18 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--model', choices=('flash','pro'), default='flash')
     parser.add_argument('--limit', type=int)
-    parser.add_argument('--keep-images', action='store_true')
+    retention = parser.add_mutually_exclusive_group()
+    retention.add_argument('--cleanup-images', dest='cleanup_images', action='store_true',
+                           help='Explicitly remove task images and owned build cache after completion')
+    retention.add_argument('--keep-images', dest='cleanup_images', action='store_false',
+                           help='Keep task images and build cache (the default)')
+    parser.set_defaults(cleanup_images=False)
     parser.add_argument('--agent-environment', type=Path,
                         help='Pinned Docker-only JSON environment profile for the Agent subprocess')
     parser.add_argument('--execution-policy', type=Path, help='Explicit bounded execution/retry policy')
     parser.add_argument('--seed-run-map', type=Path, help='Explicit 30-case map reusing only valid official results')
     args=parser.parse_args()
-    result=build(args.registry,args.output,args.model,args.limit,not args.keep_images,args.agent_environment,
+    result=build(args.registry,args.output,args.model,args.limit,args.cleanup_images,args.agent_environment,
                  args.execution_policy,args.seed_run_map)
     print(json.dumps({'recorded_runs':result['recorded_runs'],'planned':30},ensure_ascii=False))
     return 1 if any(s.get('stage') == 'needs_investigation' for s in result['states'].values()) else 0
