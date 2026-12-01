@@ -1,0 +1,3 @@
+{
+  "labels.py": "def normalize_labels(values):\n    result, seen = [], set()\n    for value in values:\n        label = value.strip().lower()\n        if label and label not in seen:\n            seen.add(label)\n            result.append(label)\n    return result\n"
+}

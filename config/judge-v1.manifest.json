@@ -1,0 +1,67 @@
+{
+  "judge_version": "coding-judge-v1",
+  "status": "implemented_uncalibrated",
+  "created_at": "2026-11-30T19:03:20.771712+08:00",
+  "timezone": "Asia/Shanghai",
+  "config": {
+    "path": "config/judge-v1.json",
+    "sha256": "b2e876189f099940e7e2485ac1e668504fe41dcbfb15b531ac59e6a4041f0369"
+  },
+  "prompt": {
+    "version": "coding-judge-prompt-v1",
+    "sha256": "7e528593e6683d9e0facde43d6407554834e923e7306345a107273c0db6da739",
+    "examples_path": "config/judge-examples-v1.json",
+    "examples_sha256": "ee8c45e6b80fc6895b238c82bc35d04b6fa6e538e93ba3ac9ae20e2a58751937",
+    "examples_count": 3,
+    "examples_origin": "original_synthetic_not_human_gold",
+    "example_instance_ids": []
+  },
+  "rubric": {
+    "version": "coding-rubric-v1",
+    "path": "config/coding-rubric-v1.json",
+    "sha256": "cc9b2ddd1665192fb86cd227b1f7da2fbcd80ddc76b356a717d91819113218aa"
+  },
+  "official_grader": {
+    "version": "4.1.0",
+    "commit": "726c5461e2ef52d83cf1ea2107870a8bb3328d57",
+    "implementation_modified": false
+  },
+  "observable_projection": {
+    "sdk_version": "1.64.1",
+    "sdk_commit": "5f1430ebbec30747efe0d0e5e041fb7be36d782e",
+    "terminal_rule": "Native TextContent is required; save-directory configuration alone is not truncation. Explicit clipping or missing text requires review.",
+    "evidence_id_normalization": "Exact event ID or uniquely matching 8-hex UUID prefix; raw response unchanged and mappings preserved"
+  },
+  "implementation_sha256": {
+    "harness/judge_prompt.py": "bd673b14013183bedc02d6decbe10974e4c21677f678b7eec5658886d89ed0b2",
+    "harness/judge_client.py": "e5317fd1201f8171f521c3dd77c89fda0a3c5d987314fde48c53345eac2ea498",
+    "harness/judge_run.py": "b984954665d47d26574ef5280c7588ab8ff6eb8f9c284f55e3fa393992ad8768",
+    "harness/judge_batch.py": "7ee5cd341c3447dd022eecc932e27a296101c082eba1f71eb2905415993254b6",
+    "harness/judge_metrics.py": "5a6ffe4bac6dfe6bacb2607f6a4237f44ad5eab7a76a76b7368c28c76bc00708",
+    "harness/calibrate_judge.py": "c7231f8e276ea52ab5e5eb3d1f32fbfea001d8ac31077a548eaaf12508f28b05"
+  },
+  "documentation_sha256": {
+    "docs/llm-judge.md": "8841a0c5e893ded5580e9cbe5ed6836424213bf2c58a6fcf813546f44f1afc30",
+    "docs/judge-smoke.md": "28f022b22751c4d58ac1f6b24f05ee291654684e9d0df1b4ffd075078563d65e"
+  },
+  "calibration": {
+    "completed": false,
+    "gold_labels_available": 0,
+    "human_annotation_mode": "self_repeat",
+    "expected_cases": 30,
+    "min_numeric_pairs_per_dimension": 20,
+    "exact_agreement_threshold": 0.85,
+    "alpha": "ordinal_krippendorff",
+    "alpha_must_be_defined": true,
+    "replay_qualifies": false,
+    "independent_validation_completed": false,
+    "full_replacement_approved": false
+  },
+  "validation": {
+    "full_suite_passed": 198,
+    "real_judge_requests": 1,
+    "final_revalidation_mode": "replay",
+    "new_agent_runs": 0,
+    "historical_task": "sympy__sympy-20590"
+  }
+}

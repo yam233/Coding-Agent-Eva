@@ -1,0 +1,477 @@
+{
+  "dimensions": [
+    "priority",
+    "task_type",
+    "difficulty",
+    "dependency",
+    "input_clarity"
+  ],
+  "source_rows": 300,
+  "eligible_rows": 147,
+  "target_cells": 16,
+  "covered_cells": 16,
+  "missing_cells": [],
+  "regression_repos": 12,
+  "cells": [
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "中等",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 5,
+      "eligible_count": 5,
+      "smoke_count": 1,
+      "regression_count": 5,
+      "required": true,
+      "regression_instance_ids": [
+        "matplotlib__matplotlib-22835",
+        "matplotlib__matplotlib-24970",
+        "scikit-learn__scikit-learn-13584",
+        "scikit-learn__scikit-learn-15535",
+        "sympy__sympy-13773"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 27,
+      "eligible_count": 27,
+      "smoke_count": 9,
+      "regression_count": 24,
+      "required": true,
+      "regression_instance_ids": [
+        "django__django-13321",
+        "django__django-14016",
+        "django__django-16408",
+        "matplotlib__matplotlib-26020",
+        "psf__requests-1963",
+        "pylint-dev__pylint-7114",
+        "pylint-dev__pylint-7228",
+        "pytest-dev__pytest-7220",
+        "pytest-dev__pytest-7373",
+        "scikit-learn__scikit-learn-10508",
+        "sphinx-doc__sphinx-8282",
+        "sphinx-doc__sphinx-8435",
+        "sympy__sympy-11400",
+        "sympy__sympy-12454",
+        "sympy__sympy-13146",
+        "sympy__sympy-14317",
+        "sympy__sympy-14396",
+        "sympy__sympy-15011",
+        "sympy__sympy-20322",
+        "sympy__sympy-21055",
+        "sympy__sympy-21379",
+        "sympy__sympy-23117",
+        "sympy__sympy-23191",
+        "sympy__sympy-24909"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "困难",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 5,
+      "eligible_count": 5,
+      "smoke_count": 0,
+      "regression_count": 5,
+      "required": true,
+      "regression_instance_ids": [
+        "matplotlib__matplotlib-22711",
+        "matplotlib__matplotlib-25442",
+        "scikit-learn__scikit-learn-14092",
+        "scikit-learn__scikit-learn-25500",
+        "sympy__sympy-16792"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 4,
+      "eligible_count": 4,
+      "smoke_count": 0,
+      "regression_count": 4,
+      "required": true,
+      "regression_instance_ids": [
+        "matplotlib__matplotlib-24265",
+        "psf__requests-2148",
+        "pytest-dev__pytest-7490",
+        "sympy__sympy-19007"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "简单",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 8,
+      "eligible_count": 8,
+      "smoke_count": 2,
+      "regression_count": 5,
+      "required": true,
+      "regression_instance_ids": [
+        "matplotlib__matplotlib-24149",
+        "matplotlib__matplotlib-25079",
+        "mwaskom__seaborn-3407",
+        "scikit-learn__scikit-learn-25570",
+        "scikit-learn__scikit-learn-25747"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 46,
+      "eligible_count": 46,
+      "smoke_count": 8,
+      "regression_count": 15,
+      "required": true,
+      "regression_instance_ids": [
+        "astropy__astropy-12907",
+        "astropy__astropy-14995",
+        "astropy__astropy-6938",
+        "django__django-12113",
+        "matplotlib__matplotlib-25433",
+        "mwaskom__seaborn-2848",
+        "mwaskom__seaborn-3190",
+        "pydata__xarray-4094",
+        "pylint-dev__pylint-7993",
+        "pytest-dev__pytest-11143",
+        "pytest-dev__pytest-5413",
+        "pytest-dev__pytest-8365",
+        "pytest-dev__pytest-9359",
+        "sympy__sympy-13471",
+        "sympy__sympy-24213"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "功能新增",
+      "difficulty": "困难",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 1,
+      "eligible_count": 1,
+      "smoke_count": 0,
+      "regression_count": 1,
+      "required": true,
+      "regression_instance_ids": [
+        "scikit-learn__scikit-learn-25638"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "功能新增",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 1,
+      "eligible_count": 1,
+      "smoke_count": 0,
+      "regression_count": 1,
+      "required": true,
+      "regression_instance_ids": [
+        "astropy__astropy-14182"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "功能新增",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 2,
+      "eligible_count": 2,
+      "smoke_count": 0,
+      "regression_count": 1,
+      "required": true,
+      "regression_instance_ids": [
+        "pydata__xarray-4248"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "bug修复",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 12,
+      "eligible_count": 12,
+      "smoke_count": 0,
+      "regression_count": 7,
+      "required": true,
+      "regression_instance_ids": [
+        "django__django-12453",
+        "django__django-12497",
+        "django__django-14155",
+        "django__django-15213",
+        "django__django-16041",
+        "django__django-16910",
+        "sympy__sympy-18087"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "bug修复",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 4,
+      "eligible_count": 4,
+      "smoke_count": 0,
+      "regression_count": 3,
+      "required": true,
+      "regression_instance_ids": [
+        "django__django-11630",
+        "django__django-13265",
+        "pallets__flask-4045"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "bug修复",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 24,
+      "eligible_count": 24,
+      "smoke_count": 0,
+      "regression_count": 2,
+      "required": true,
+      "regression_instance_ids": [
+        "django__django-14855",
+        "sympy__sympy-12171"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "功能新增",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 3,
+      "eligible_count": 3,
+      "smoke_count": 0,
+      "regression_count": 3,
+      "required": true,
+      "regression_instance_ids": [
+        "django__django-15996",
+        "django__django-17051",
+        "psf__requests-863"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "功能新增",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 2,
+      "eligible_count": 2,
+      "smoke_count": 0,
+      "regression_count": 2,
+      "required": true,
+      "regression_instance_ids": [
+        "django__django-11564",
+        "django__django-13220"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "功能新增",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 2,
+      "eligible_count": 2,
+      "smoke_count": 0,
+      "regression_count": 1,
+      "required": true,
+      "regression_instance_ids": [
+        "django__django-10924"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "中等",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 5,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 27,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 27,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "困难",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "描述型待确认",
+      "source_count": 1,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 8,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 8,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "简单",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 4,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 36,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "待确认",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 34,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P1",
+      "task_type": "重构",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 1,
+      "eligible_count": 1,
+      "smoke_count": 0,
+      "regression_count": 1,
+      "required": true,
+      "regression_instance_ids": [
+        "django__django-14752"
+      ]
+    },
+    {
+      "priority": "P2",
+      "task_type": "bug修复",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 1,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P2",
+      "task_type": "待确认",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 1,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    },
+    {
+      "priority": "P2",
+      "task_type": "待确认",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 1,
+      "eligible_count": 0,
+      "smoke_count": 0,
+      "regression_count": 0,
+      "required": false,
+      "regression_instance_ids": []
+    }
+  ]
+}

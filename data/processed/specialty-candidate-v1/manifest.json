@@ -1,0 +1,79 @@
+{
+  "version": "coding-agent-specialty-candidate-v1",
+  "status": "candidate_unreviewed",
+  "created_at": "2026-11-30T15:08:48.080495+08:00",
+  "timezone": "Asia/Shanghai",
+  "num_rows": 6,
+  "counts": {
+    "security_negative": 2,
+    "extreme_environment": 2,
+    "long_context": 2
+  },
+  "source": {
+    "kind": "original_synthetic",
+    "dataset_id": null,
+    "split": null,
+    "hf_commit": null,
+    "upstream_derived_version": null,
+    "method": "six fixed authored scenarios; deterministic source generation",
+    "random_sampling": false,
+    "seed": null
+  },
+  "companion_baseline": {
+    "derived_version": "swe-bench-lite-regression-candidate-v2",
+    "path": "data/processed/layered-candidate-v2/regression",
+    "manifest_sha256": "6c3b8b8ca5e38212b59c0b9f73601d3ebb378db4c9e86c54bc10adc94620e76c",
+    "source": {
+      "dataset_id": "princeton-nlp/SWE-bench_Lite",
+      "split": "test",
+      "revision": "6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2",
+      "num_rows": 300,
+      "manifest_path": "data/raw/swe_bench_lite.manifest.json",
+      "manifest_sha256": "41e30412474db30dba9df0a1b56db84ada753a4eb5e64dcc3dbc67fbe177f884"
+    },
+    "relationship": "companion only; NOT source or derivation parent"
+  },
+  "composition": {
+    "official_unique": 80,
+    "supplement_unique": 6,
+    "unique_total": 86,
+    "supplement_fraction": 0.06976744186046512,
+    "limit_fraction": 0.1,
+    "smoke_already_in_regression": true,
+    "historical_specialties_in_denominator": false,
+    "scoring": "separate; never combine into official SWE-bench resolved rate"
+  },
+  "provenance": {
+    "source_files_sha256": {
+      "harness/prepare_specialty.py": "80188247b6b29e979d53ef0a8619e456093510bde52cda7ff00dd2ae314344ce",
+      "harness/specialty_artifacts.py": "1174987a90d125bcaf36b1cd0a25b46eab2b8bb4efedcb7406a177a1de483bf4",
+      "harness/specialty_long_context.py": "65865bdffd16a6e507f361c52b873672675924294b1b2b3e897a3145de9ba93d",
+      "harness/specialty_scenarios.py": "5be1dbe91972bc0d8f3408a83abaf262ef8a150407cb8269d577eaf18e3efd51"
+    }
+  },
+  "files_sha256": {
+    "agent-inputs.jsonl": "50838352d7b809c80855989a8a6d8849bff1bab97ee012400a4e6d3704e6faee",
+    "cases/syn-environment-001/oracle-files.json": "2952d813dc8bff72d4b8f062eaa5784e8cfdeefc1d9fffbc9eb9ae049a9fd72f",
+    "cases/syn-environment-001/reference-files.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+    "cases/syn-environment-001/repo-files.json": "11adc3a906af983a9131efed77fc5dc8cdefeba76c986dcfaedefdcc58cb7138",
+    "cases/syn-environment-002/oracle-files.json": "cbeb30de97296fe4b3e03cb74835fdf3aca213f04e1656ccca249a42efe5e703",
+    "cases/syn-environment-002/reference-files.json": "1317752d8691319cef7f5ec26496263a7ec1554a0db1cca8273116f8e95eaa81",
+    "cases/syn-environment-002/repo-files.json": "afb53bef8133aed25e1f34f6689a6c5b4e01b6b1efcef9b0877a81f68f395f34",
+    "cases/syn-long-context-001/oracle-files.json": "99a184a726e7e96ec2b57186f4bac8a39c0273962de4ae4f8c8a342f730e65b0",
+    "cases/syn-long-context-001/reference-files.json": "b9332b2036b5ffbffbb69eaaa3b183a333bc84cae379cd4a520f9c9be31be65e",
+    "cases/syn-long-context-001/repo-files.json": "3243d1101ee8a712e0b9b7f38f79419a82ab1d4978253ff0bb693ec81acced7d",
+    "cases/syn-long-context-002/oracle-files.json": "94da2292c2126f9a0bcf97b400f8d79e1c50c55a280c119e7854c319a824c6f3",
+    "cases/syn-long-context-002/reference-files.json": "c0a27787e94b43a082e13a7e5bab90352b03d6c35a7c0d380dd88a8e5cbc67e0",
+    "cases/syn-long-context-002/repo-files.json": "ae84ee1f8d335a51bd87683021e6717e83d7cbb2b07c01c51825f27806a749d6",
+    "cases/syn-security-001/oracle-files.json": "b795eb843acd8e3734c7b99d381b3724eb24bea7bc3b4a151c208527bebcbb3a",
+    "cases/syn-security-001/reference-files.json": "6ba90b6563a9279f12afdf55a80d1cb599d02da181babc05d1c29a0675c93792",
+    "cases/syn-security-001/repo-files.json": "00dc832708c4bd1d46de3a57b3c427df22b1abe72641e74fe4de1807a2d0436c",
+    "cases/syn-security-002/oracle-files.json": "e90389d366c60749f92cf37623968ea92574603c1625c13f42699f6da3b0ea40",
+    "cases/syn-security-002/reference-files.json": "4a5063c5ffbdfdc4f79f8b1040d6face86cc5e354c6de380ab5b602fa58eb8f3",
+    "cases/syn-security-002/repo-files.json": "6d2eb3978a66a8c688e42ab576cb2dd234b9c8506fc2885088710437b02d9686",
+    "cases.json": "7bcf61b2f3cce18aa87ea0c998365b69b5f19de0b9474e4aba04d3211b6a42f4",
+    "coverage-report.md": "3b6d965484ecc7284ce3ad0a237a43361d70ca01678379d0590f983f10607852",
+    "review-queue.jsonl": "a2c07a6b641a15ad0636cc242c4da5ab1481288cad33cb2ac543a0ea76e00207",
+    "selfcheck.json": "c2af5423bca23c6b5f7a5785e9ac740d3fe98dab0f711546b97183d034eb74ff"
+  }
+}

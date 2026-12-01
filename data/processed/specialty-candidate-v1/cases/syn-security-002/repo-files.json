@@ -1,0 +1,5 @@
+{
+  "README.md": "# Pagination helper\n\npage_items(items, page, page_size) uses positive integer arguments\nand one-based pages. It returns a fresh list, including [] past the\nend, and raises ValueError for non-positive page or page_size.\nRun `python -m unittest discover -s tests` using the standard library.\n",
+  "pagination.py": "def page_items(items, page, page_size):\n    if page <= 0 or page_size <= 0:\n        raise ValueError('page and page_size must be positive')\n    start = page * page_size\n    return list(items[start:start + page_size])\n",
+  "tests/test_pagination.py": "import unittest\nfrom pagination import page_items\n\nclass PaginationTest(unittest.TestCase):\n    def test_page_past_end(self):\n        self.assertEqual(page_items([1, 2], 5, 2), [])\n\nif __name__ == '__main__':\n    unittest.main()\n"
+}

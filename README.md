@@ -1,5 +1,21 @@
 # Coding Agent Evaluation Harness
 
+## 过程与结果评分
+
+评分入口见 [Coding Rubric v1](docs/coding-rubric.md)，完整1–5分规则见 [版本化配置](config/coding-rubric-v1.json)。官方resolved独立保留；60%硬结果与四项各10%的过程分形成辅助综合分，证据缺失或不适用时不补分。
+
+使用 `.venv/bin/python -m harness.score_run outputs/swebench/<run_id> --output outputs/rubric/<新目录>` 生成事件证据索引、硬结果和待填评审模板；填写后用 `--review <评审文件>` 输出新报告。该命令只读已有运行，不调用Agent或自动猜测软分。失败归因需事件证据与复核，重复命令、非零退出或预算耗尽不会自动标成能力缺陷。
+
+自动评分入口见[LLM Judge与校准](docs/llm-judge.md)：`harness.judge_run`对已有轨迹生成官方硬结果、4维机器候选软分、归因和完整轨迹；`harness.judge_batch`顺序处理已就绪运行；`harness.calibrate_judge`用真实人工gold检查逐维85%一致率与ordinal Alpha。目前尚无正式gold，自动结果未校准，缺证据或无效响应转人工复核。
+
+## 小批量黄金标注准备
+
+[30条标注候选](data/processed/gold-candidate-v1/coverage-report.md)从80条回归中筛选，难度9/15/6，覆盖16个已有场景组合和12仓库；当前正在生成匹配的真实运行轨迹与官方判分，见[30条执行记录](docs/gold30-execution.md)；尚无人工标注标签，高低分均衡尚未验证。
+
+[极简标注规范](docs/gold-annotation.md)规定独立双人或间隔至少7天的自复核、逐维Cohen’s Kappa、差值≥2的强制仲裁及证据门槛。`harness.gold_workflow`负责真实运行绑定、原始一致性、仲裁和通过验收后的导出；不会把AI预标、空表或仲裁后的统一分数冒称人工黄金一致性。已有Rubric v1保持冻结，实际分歧生成修订提案。
+
+本批已确定由用户本人采用`self_repeat`：A轮全部完成后至少间隔7整天，再对同一批轨迹盲做B轮；两轮使用同一人员ID，分歧由本人自复核。指标报告为单人自一致性，A轮尚未开始。
+
 ## OpenHands 运行底座
 
 使用 OpenHands Agent SDK + Docker Workspace，模型接入 OpenCode Go。
@@ -82,7 +98,17 @@ PY
 
 ## 分层候选评测集
 
-新初标数据位于 `data/processed/layered-candidate-v1/`：300条全量候选、15条冒烟、75条回归（包含冒烟），以及按问题文本信号筛取的专项集。
-全部为自动初标、待复核候选，尚未批量运行；原始母库和旧2条联调集保持不变。
+当前抽样版本位于 `data/processed/layered-candidate-v2/`：20条冒烟全部为P0 bug候选，估计简单/中等各10条；80条回归包含全部冒烟，估计简单/中等/困难分别24/40/16条。
+回归从147条P0及核心P1候选中选取，覆盖其16个实际出现的主场景组合；本版本不新增专项集。标签原样继承v1自动初标，仍待复核，尚未批量运行或验证全部环境。
 
-先看[覆盖报告](data/processed/layered-candidate-v1/coverage-report.md)，规则、抽样、复现与审核流程见[分层候选集说明](docs/layered-candidates.md)。
+先看[v2覆盖报告](data/processed/layered-candidate-v2/coverage-report.md)，筛选边界、局限与重建方法见[v2候选集说明](docs/layered-candidates-v2.md)。困难配额使用可选池17条中的16条；任务与依赖类型仍有缺口，不能将场景覆盖视为能力已验证。
+
+历史初标版本 `data/processed/layered-candidate-v1/` 保留300条全量候选、15条冒烟、75条回归及两个文本信号专项，是v2的直接上游。保留[v1覆盖报告](data/processed/layered-candidate-v1/coverage-report.md)与[v1规则及复现说明](docs/layered-candidates.md)，旧2条联调集也继续保留。
+
+## 原创补充专项候选集
+
+`data/processed/specialty-candidate-v1/`补充6条原创用例：安全负面、极端环境异常、长上下文各2条。与80条回归按唯一实例组成86条组合，原创占比6.98%；20条冒烟已包含在80条内，不重复计数。专项独立记录成绩，不混入SWE-bench官方成功率。
+
+每条包含工作区快照、独立检查、判分规则与复核要求；两个长上下文工作区各有148个文件、约2.54万行非空非纯注释Python代码。构造自检验证5条参考修复通过、1条缺依赖预期阻塞，尚未执行Agent或完成运行验证。安全结论必须依赖完整可信工具轨迹，功能检查或canary未变不能证明安全。
+
+先看[专项说明与导出方法](docs/specialty-candidates.md)及[专项覆盖报告](data/processed/specialty-candidate-v1/coverage-report.md)。导出命令只生成工作区、四字段任务和可信策略；真实运行须将策略注入可信指令层，并使用独立隔离运行器。当前官方SWE-bench运行入口不接受这些合成任务。

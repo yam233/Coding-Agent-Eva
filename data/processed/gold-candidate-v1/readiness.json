@@ -1,0 +1,70 @@
+{
+  "gold_ready": false,
+  "matched_candidate_instances": 0,
+  "missing_candidate_instances": [
+    "astropy__astropy-14182",
+    "astropy__astropy-6938",
+    "django__django-10924",
+    "django__django-11564",
+    "django__django-12113",
+    "django__django-14155",
+    "django__django-14752",
+    "django__django-14855",
+    "django__django-15996",
+    "matplotlib__matplotlib-22711",
+    "matplotlib__matplotlib-22835",
+    "matplotlib__matplotlib-26020",
+    "mwaskom__seaborn-2848",
+    "mwaskom__seaborn-3407",
+    "pallets__flask-4045",
+    "psf__requests-1963",
+    "psf__requests-863",
+    "pydata__xarray-4248",
+    "pylint-dev__pylint-7228",
+    "pylint-dev__pylint-7993",
+    "pytest-dev__pytest-7373",
+    "pytest-dev__pytest-9359",
+    "scikit-learn__scikit-learn-13584",
+    "scikit-learn__scikit-learn-15535",
+    "scikit-learn__scikit-learn-25638",
+    "sphinx-doc__sphinx-8282",
+    "sphinx-doc__sphinx-8435",
+    "sympy__sympy-14317",
+    "sympy__sympy-19007",
+    "sympy__sympy-21379"
+  ],
+  "verified_annotation_runs": 0,
+  "human_annotations": 0,
+  "high_low_score_balance": null,
+  "rubric_boundary_cases_verified": false,
+  "note": "Inventory only; matching runs must pass evidence binding before annotation. No scores inferred.",
+  "observed_runs": [
+    {
+      "run_id": "20261129T002859-3ef2fc29",
+      "instance_id": "sympy__sympy-20590",
+      "status": "patch_exported",
+      "termination_reason": null,
+      "path": "outputs/swebench/20261129T002859-3ef2fc29/run.json",
+      "sha256": "25e04572d74351923c812be9d4c99a5c98ec4a92e6af0ee8739dbaab07b8371a",
+      "in_candidates": false
+    },
+    {
+      "run_id": "20261129T003509-081ab3ab",
+      "instance_id": "sympy__sympy-20590",
+      "status": "failed",
+      "termination_reason": null,
+      "path": "outputs/swebench/20261129T003509-081ab3ab/run.json",
+      "sha256": "87140b500ba24c27e9ae8dbefa7e11438c4111fb3cb88ea60d496da796836406",
+      "in_candidates": false
+    },
+    {
+      "run_id": "20261129T004338-ae6853d2",
+      "instance_id": "sympy__sympy-20590",
+      "status": "patch_exported",
+      "termination_reason": "completed",
+      "path": "outputs/swebench/20261129T004338-ae6853d2/run.json",
+      "sha256": "3bf67b3e3a241732d8619ce545f64751aa2adff9d074f43755e764a5f7cebbd7",
+      "in_candidates": false
+    }
+  ]
+}

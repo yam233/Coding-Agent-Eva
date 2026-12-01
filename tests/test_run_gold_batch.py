@@ -1,0 +1,337 @@
+import copy
+from contextlib import redirect_stdout
+import hashlib
+import importlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from harness.prepare_gold import read_candidates, OUTPUT
+
+
+class GoldBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.assertIsNotNone(importlib.util.find_spec('harness.run_gold_batch'))
+        self.api = importlib.import_module('harness.run_gold_batch')
+
+    def test_config_uses_fixed_candidate_and_budgets(self):
+        row = read_candidates()[0][0]
+        record = {'instance_id':row['instance_id'], 'pinned_ref':'docker.io/swebench/test@sha256:'+'a'*64}
+        cfg = self.api.task_config(record)
+        self.assertEqual(cfg['derived_dataset'], 'data/processed/gold-candidate-v1')
+        self.assertEqual(cfg['temperature'], 0)
+        self.assertEqual(cfg['evaluation_timeout_seconds'], 1800)
+        self.assertEqual(cfg['max_iterations'], 60)
+        self.assertEqual(cfg['official_image'], record['pinned_ref'])
+
+    def test_resume_never_reexecutes_a_recorded_agent_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.assertFalse(self.api.has_recorded_run(root))
+            (root/'run.json').write_text(json.dumps({'status':'failed','instance_id':'x'}))
+            self.assertTrue(self.api.has_recorded_run(root))
+            (root/'run.json').write_text(json.dumps({'status':'patch_exported'}))
+            self.assertTrue(self.api.has_recorded_run(root))
+
+    def test_cleanup_targets_only_verified_new_cache_ids(self):
+        before = {'old', 'shared-before'}
+        after = [{'ID':'old','Reclaimable':True},{'ID':'new','Reclaimable':True},
+                 {'ID':'busy','Reclaimable':False}]
+        self.assertEqual(self.api.new_cache_ids(before, after), ['new'])
+
+    def test_registry_must_cover_exact_candidate_and_pin_raw_manifests(self):
+        rows, _ = read_candidates()
+        payload = {'schemaVersion':2,'mediaType':'application/vnd.oci.image.manifest.v1+json'}
+        raw = json.dumps(payload)
+        sha = 'sha256:' + hashlib.sha256(raw.encode()).hexdigest()
+        value = {'candidate_manifest_sha256':hashlib.sha256((OUTPUT/'manifest.json').read_bytes()).hexdigest(),
+                 'instances':[{'instance_id':row['instance_id'],'status':'resolved',
+                     'pinned_ref':f'docker.io/swebench/test@{sha}',
+                     'amd64_manifest':{'digest':sha,'raw':raw}} for row in rows]}
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'registry.json';path.write_text(json.dumps(value))
+            self.assertEqual(len(self.api.load_registry(path)),30)
+            bad=copy.deepcopy(value);bad['instances'].pop();path.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):self.api.load_registry(path)
+            bad=copy.deepcopy(value);bad['instances'][0]['amd64_manifest']['raw']='{}';path.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):self.api.load_registry(path)
+
+
+class GoldBatchStopTests(unittest.TestCase):
+    """Exercise the real coordinator with only Docker/model processes replaced."""
+
+    def setUp(self):
+        self.api = importlib.import_module('harness.run_gold_batch')
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.output = self.root / 'experiment'
+        self.registry = self.root / 'registry.json'
+        rows, _ = read_candidates()
+        self.keys = [row['instance_id'] for row in rows]
+        raw = json.dumps({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.manifest.v1+json'})
+        sha = 'sha256:' + hashlib.sha256(raw.encode()).hexdigest()
+        self.api.dump(self.registry, {
+            'candidate_manifest_sha256': hashlib.sha256((OUTPUT / 'manifest.json').read_bytes()).hexdigest(),
+            'instances': [{'instance_id': key, 'status': 'resolved',
+                           'pinned_ref': f'docker.io/swebench/test@{sha}',
+                           'amd64_manifest': {'digest': sha, 'raw': raw}} for key in self.keys],
+        })
+        self.agent_exit = 0
+        self.grader_exit = 0
+        self.commands = []
+        self.command_environments = []
+        self.container_names = ''
+        self.docker_exit = 0
+        self.start_patch('prepare_image', return_value=None)
+        self.start_patch('command', side_effect=self.external_command)
+        self.start_patch('subprocess.run', side_effect=self.docker_inventory)
+        self.stdout = io.StringIO()
+
+    def start_patch(self, name, **kwargs):
+        mock = patch('harness.run_gold_batch.' + name, **kwargs)
+        value = mock.start()
+        self.addCleanup(mock.stop)
+        return value
+
+    def write_run(self, index=0, **overrides):
+        key = self.keys[index]
+        run = {'instance_id': key, 'run_id': f'run-{index}', 'status': 'patch_exported',
+               'container_id': f'agent-{index}', 'container_cleanup': 'passed', 'event_counts': {}}
+        run.update(overrides)
+        self.api.dump(self.output / 'runs' / key / 'run.json', run)
+        return run
+
+    def external_command(self, args, log, timeout, env=None):
+        self.commands.append(args)
+        self.command_environments.append(env)
+        if args[2] == 'harness.run_gold_task':
+            target = Path(args[args.index('--output') + 1])
+            self.write_run(self.keys.index(target.name))
+            return self.agent_exit
+        if args[2] == 'harness.grade_swebench':
+            (Path(args[3]) / 'grading').mkdir()
+            return self.grader_exit
+        raise AssertionError('Unexpected external command in orchestration test')
+
+    def docker_inventory(self, args, **kwargs):
+        # The safety check must be read-only and include stopped containers.
+        self.assertEqual(args[:3], ['docker', 'ps', '--all'])
+        self.assertIn('{{.Names}}', args)
+        return subprocess.CompletedProcess(args, self.docker_exit, self.container_names, '')
+
+    def build(self, **kwargs):
+        kwargs.setdefault('limit', 2)
+        kwargs.setdefault('cleanup', False)
+        with redirect_stdout(self.stdout):
+            return self.api.build(self.registry, self.output, **kwargs)
+
+    def assert_stopped_at_first(self, result):
+        self.assertEqual(result['states'][self.keys[0]]['stage'], 'needs_investigation')
+        self.assertEqual(result['states'][self.keys[1]]['stage'], 'pending')
+        self.assertFalse((self.output / 'runs' / self.keys[1]).exists())
+
+    def test_resume_stops_before_any_work_when_any_case_needs_investigation(self):
+        self.write_run()
+        # Even a later case may own a timed-out process; --limit cannot bypass it.
+        state = {'stage': 'needs_investigation', 'grader_exit_code': 124,
+                 'error_type': 'OfficialGraderOuterTimeout'}
+        self.api.dump(self.output / 'cases' / self.keys[5] / 'state.json', state)
+        result = self.build()
+        self.assertEqual(result['states'][self.keys[0]]['stage'], 'pending')
+        self.assertEqual(result['states'][self.keys[5]], state)
+        self.assertEqual(self.commands, [])
+
+    def test_existing_run_with_failed_agent_cleanup_stops_without_repayment(self):
+        self.write_run(status='failed', container_cleanup='RuntimeError')
+        result = self.build()
+        self.assert_stopped_at_first(result)
+        self.assertEqual(self.commands, [])
+
+    def test_agent_outer_timeout_stops_even_if_it_wrote_run_metadata(self):
+        self.agent_exit = 124
+        result = self.build()
+        self.assert_stopped_at_first(result)
+        self.assertEqual(result['states'][self.keys[0]]['agent_exit_code'], 124)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_grader_outer_timeout_stops_and_resume_cannot_bypass_it(self):
+        self.write_run()
+        self.grader_exit = 124
+        result = self.build()
+        self.assert_stopped_at_first(result)
+        count = len(self.commands)
+        resumed = self.build()
+        self.assert_stopped_at_first(resumed)
+        self.assertEqual(len(self.commands), count)
+
+    def test_preparation_exception_stops_even_when_paid_run_already_exists(self):
+        for exception in (RuntimeError('resource failure'), KeyError('malformed image metadata')):
+            with self.subTest(exception=type(exception).__name__):
+                self.write_run()
+                with patch.object(self.api, 'prepare_image', side_effect=exception):
+                    result = self.build()
+                self.assert_stopped_at_first(result)
+                self.assertEqual(self.commands, [])
+                # Restore only our fixture state to exercise the next exception.
+                (self.output / 'cases' / self.keys[0] / 'state.json').unlink()
+
+    def test_exact_official_container_remaining_after_grade_stops_batch(self):
+        self.write_run()
+        self.container_names = f'sweb.eval.{self.keys[0]}.run-0\n'
+        result = self.build()
+        self.assert_stopped_at_first(result)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_unavailable_docker_inventory_cannot_confirm_grader_cleanup(self):
+        self.write_run()
+        self.docker_exit = 1
+        result = self.build()
+        self.assert_stopped_at_first(result)
+
+    def test_other_containers_do_not_block_or_repeat_recorded_agent(self):
+        self.write_run()
+        self.container_names = (f'sweb.eval.{self.keys[0]}.run-0-extra\n'
+                                'user-postgres\n')
+        result = self.build()
+        self.assertEqual(result['states'][self.keys[0]]['stage'], 'completed')
+        self.assertEqual(result['states'][self.keys[1]]['stage'], 'completed')
+        agents = [args for args in self.commands if args[2] == 'harness.run_gold_task']
+        self.assertEqual(len(agents), 1)
+        self.assertEqual(Path(agents[0][agents[0].index('--output') + 1]).name, self.keys[1])
+
+    def test_model_service_failures_stop_batch_and_preserve_paid_run(self):
+        for reason in ('LLMServiceUnavailableError', 'LLMAuthenticationError', 'LLMRateLimitError'):
+            with self.subTest(reason=reason):
+                self.write_run(status='failed', termination_reason=reason)
+                path = self.output / 'runs' / self.keys[0] / 'run.json'
+                before = path.read_bytes()
+                result = self.build()
+                self.assert_stopped_at_first(result)
+                self.assertEqual(result['states'][self.keys[0]]['error_type'], reason)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(self.commands, [])
+                (self.output / 'cases' / self.keys[0] / 'state.json').unlink()
+
+    def environment_profile(self):
+        config = self.root / 'agent-docker' / 'config.json'
+        self.api.dump(config, {'currentContext': 'default', 'proxies': {}})
+        profile = self.root / 'agent-environment.json'
+        self.api.dump(profile, {'DOCKER_CONFIG': str(config.parent), 'DOCKER_HOST': 'unix:///agent.sock'})
+        return profile, config
+
+    def test_agent_environment_isolated_from_grader_preparation_cleanup_and_parent(self):
+        profile, config = self.environment_profile()
+        parent = {'DOCKER_CONFIG': '/parent-config', 'DOCKER_CONTEXT': 'desktop-linux',
+                  'DOCKER_HOST': 'unix:///parent.sock', 'PATH': '/usr/bin:/bin'}
+        boundaries = []
+        with patch.dict(os.environ, parent, clear=True), \
+                patch.object(self.api, 'prepare_image', side_effect=lambda *args: boundaries.append(dict(os.environ))), \
+                patch.object(self.api, 'cleanup_images', side_effect=lambda *args: boundaries.append(dict(os.environ))):
+            result = self.build(agent_environment=profile, cleanup=True)
+            self.assertEqual(dict(os.environ), parent)
+        self.assertEqual(result['states'][self.keys[1]]['stage'], 'completed')
+        self.assertEqual(boundaries, [parent] * 4)
+        for args, env in zip(self.commands, self.command_environments):
+            if args[2] == 'harness.run_gold_task':
+                self.assertEqual(env['DOCKER_CONFIG'], str(config.parent))
+                self.assertEqual(env['DOCKER_HOST'], 'unix:///agent.sock')
+                self.assertNotIn('DOCKER_CONTEXT', env)
+                self.assertEqual(env['PATH'], parent['PATH'])
+            else:
+                self.assertIsNone(env)
+        baseline = json.loads((self.output / 'experiment.json').read_text())['agent_environment']
+        self.assertEqual(baseline['path'], str(profile.resolve()))
+        self.assertEqual(baseline['sha256'], hashlib.sha256(profile.read_bytes()).hexdigest())
+        self.assertEqual(baseline['docker_config'], {
+            'path': str(config.resolve()), 'sha256': hashlib.sha256(config.read_bytes()).hexdigest()})
+
+    def test_environment_whitelist_rejects_unsafe_or_ambiguous_profiles(self):
+        profile, _ = self.environment_profile()
+        invalid = [json.dumps({'HTTP_PROXY': 'http://unexpected'}),
+                   json.dumps({'DOCKER_HOST': 'unix:///agent.sock', 'DOCKER_CONTEXT': 'other'}),
+                   json.dumps({'DOCKER_CONFIG': 1}), json.dumps({'DOCKER_HOST': ''}),
+                   json.dumps({'DOCKER_CONFIG': 'bad\x00path'}),
+                   '{"DOCKER_HOST":"unix:///a.sock","DOCKER_HOST":"unix:///b.sock"}']
+        for raw in invalid:
+            with self.subTest(profile=raw):
+                profile.write_text(raw)
+                with self.assertRaises(ValueError):
+                    self.build(agent_environment=profile)
+                self.assertEqual(self.commands, [])
+
+    def test_environment_null_explicitly_removes_inherited_setting(self):
+        profile, config = self.environment_profile()
+        self.api.dump(profile, {'DOCKER_CONFIG': str(config.parent), 'DOCKER_CONTEXT': None, 'DOCKER_HOST': None})
+        with patch.dict(os.environ, {'DOCKER_CONTEXT': 'inherited', 'DOCKER_HOST': 'unix:///old.sock'}):
+            self.build(agent_environment=profile)
+        env = self.command_environments[0]
+        self.assertNotIn('DOCKER_CONTEXT', env)
+        self.assertNotIn('DOCKER_HOST', env)
+
+    def test_no_environment_preserves_legacy_baseline_shape_and_process_inheritance(self):
+        self.build()
+        baseline = json.loads((self.output / 'experiment.json').read_text())
+        self.assertNotIn('agent_environment', baseline)
+        self.assertEqual(self.command_environments, [None] * len(self.commands))
+
+    def test_resume_rejects_changed_profile_config_path_or_omitted_environment(self):
+        profile, config = self.environment_profile()
+        self.build(agent_environment=profile)
+        command_count = len(self.commands)
+        old_profile, old_config = profile.read_bytes(), config.read_bytes()
+        with self.assertRaises(ValueError):
+            self.build()
+        for changed in (profile, config):
+            with self.subTest(changed=changed.name):
+                changed.write_bytes(changed.read_bytes() + b'\n')
+                with self.assertRaises(ValueError):
+                    self.build(agent_environment=profile)
+                profile.write_bytes(old_profile)
+                config.write_bytes(old_config)
+        alternative = self.root / 'other-profile.json'
+        alternative.write_bytes(old_profile)
+        with self.assertRaises(ValueError):
+            self.build(agent_environment=alternative)
+        self.assertEqual(len(self.commands), command_count)
+
+    def test_config_mutation_during_preparation_stops_before_agent(self):
+        profile, config = self.environment_profile()
+        with patch.object(self.api, 'prepare_image', side_effect=lambda *args: config.write_text('{}\n')):
+            result = self.build(agent_environment=profile)
+        self.assert_stopped_at_first(result)
+        self.assertEqual(self.commands, [])
+
+    def test_profile_mutation_during_agent_stops_before_grading(self):
+        profile, _ = self.environment_profile()
+        def invoke_then_mutate(*args, **kwargs):
+            code = self.external_command(*args, **kwargs)
+            profile.write_bytes(profile.read_bytes() + b'\n')
+            return code
+        with patch.object(self.api, 'command', side_effect=invoke_then_mutate):
+            result = self.build(agent_environment=profile)
+        self.assert_stopped_at_first(result)
+        self.assertEqual(len(self.commands), 1)
+
+
+class GoldBatchCommandEnvironmentTests(unittest.TestCase):
+    def test_command_passes_environment_to_child_without_changing_parent(self):
+        from harness.run_gold_batch import command
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / 'command.log'
+            env = dict(os.environ, DOCKER_HOST='unix:///isolated.sock')
+            before = os.environ.get('DOCKER_HOST')
+            code = command([sys.executable, '-c', 'import os; print(os.environ["DOCKER_HOST"])'], log, 10, env=env)
+            self.assertEqual(code, 0)
+            self.assertTrue(log.read_text().rstrip().endswith('unix:///isolated.sock'))
+            self.assertEqual(os.environ.get('DOCKER_HOST'), before)
+
+
+if __name__ == '__main__':unittest.main()

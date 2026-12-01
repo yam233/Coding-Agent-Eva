@@ -1,0 +1,207 @@
+"""All runs, humans, model responses and gold labels here are temporary fixtures."""
+import copy
+import importlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from harness.prepare_gold import OUTPUT, read_candidates
+from harness.specialty_artifacts import digest, file_hashes
+from tests.test_gold_workflow import VERSION_TEXT, fill_reviews, json_lines, test_run, write_json, write_lines
+
+
+class CalibrateJudgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture = None
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.fixture is not None:
+            cls.fixture.cleanup()
+
+    def setUp(self):
+        self.assertIsNotNone(importlib.util.find_spec('harness.calibrate_judge'))
+        self.api = importlib.import_module('harness.calibrate_judge')
+        if self.__class__.fixture is None:
+            self._make_fixture()
+
+    def _make_fixture(self):
+        from harness import gold_workflow, judge_run
+        cls = self.__class__
+        cls.fixture = tempfile.TemporaryDirectory(prefix='synthetic-calibration-test-')
+        cls.root = Path(cls.fixture.name)
+        rows, _ = read_candidates()
+        cls.mapping = {r['instance_id']: str(test_run(cls.root / 'runs', r)) for r in rows}
+        for index, run_dir in enumerate(cls.mapping.values()):
+            events_path = Path(run_dir) / 'events.jsonl'
+            events = json_lines(events_path)
+            events[1]['observation']['content'] = [{'type': 'text', 'text': 'Synthetic check failed.'}]
+            if index == 0:
+                # SDK save-directory configuration does not mean native text was omitted.
+                events[1]['observation']['full_output_save_dir'] = '/tmp/synthetic-test-output'
+            write_lines(events_path, events)
+        write_json(cls.root / 'run-map.json', cls.mapping)
+        gold_workflow.prepare(cls.root / 'run-map.json', cls.root / 'forms')
+        a = fill_reviews(json_lines(cls.root / 'forms/round-a.jsonl'), 'A')
+        b = fill_reviews(json_lines(cls.root / 'forms/round-b.jsonl'), 'B')
+        for wrappers, day in ((a, 1), (b, 8)):
+            for wrapper in wrappers:
+                wrapper['review']['reviewer']['id'] = 'synthetic-human-self-repeat'
+                wrapper['review']['reviewed_at'] = f'2026-11-{day:02}T10:00:00+08:00'
+        write_lines(cls.root / 'a.jsonl', a); write_lines(cls.root / 'b.jsonl', b)
+        gold_workflow.compare(cls.root / 'a.jsonl', cls.root / 'b.jsonl', 'self_repeat', cls.root / 'comparison')
+        decisions = json.loads((cls.root / 'comparison/adjudication-template.json').read_text())
+        decisions.update(status='reviewed', adjudicator={'id': 'synthetic-human-self-repeat', 'kind': 'human'},
+                         participants=['synthetic-human-self-repeat'], reviewed_at='2026-11-09T10:00:00+08:00',
+                         rationale='Synthetic test fixture self-review only; not real human annotation')
+        write_json(cls.root / 'decisions.json', decisions)
+        (cls.root / 'VERSION.md').write_text(VERSION_TEXT)
+        gold_workflow.finalize(cls.root / 'comparison', cls.root / 'decisions.json', cls.root / 'gold',
+                               version_path=cls.root / 'VERSION.md')
+        cls.judge_map = {}
+        for wrapper in json_lines(cls.root / 'gold/gold-labels.jsonl'):
+            review = wrapper['review']
+            response = {key: review[key] for key in ('trace_assessment', 'dimensions', 'attribution')}
+            out = cls.root / 'judges' / review['identity']['instance_id']
+            with patch('harness.judge_run.request_completion', return_value={
+                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'usage': {}}):
+                result = judge_run.run(wrapper['run_dir'], out)
+            if result['status'] != 'scored_candidate':
+                raise AssertionError('Synthetic Judge fixture did not validate')
+            cls.judge_map[review['identity']['instance_id']] = str(out)
+        write_json(cls.root / 'judge-map.json', cls.judge_map)
+
+    def test_validated_self_repeat_gold_and_uniform_live_judge_can_enter_pilot(self):
+        with tempfile.TemporaryDirectory() as td:
+            output = Path(td) / 'calibration'
+            report = self.api.build(self.root / 'gold', self.root / 'judge-map.json', output)
+            self.assertTrue(report['calibration_pass'])
+            self.assertTrue(report['eligible_for_pilot'])
+            self.assertFalse(report['full_replacement_approved'])
+            self.assertEqual(report['gold_annotation_mode'], 'self_repeat')
+            self.assertEqual(report['counts']['gold'], 30)
+            self.assertTrue((output / 'manifest.json').exists())
+            self.assertTrue((output / 'report.md').exists())
+
+    def test_missing_or_candidate_gold_is_rejected_without_output(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for gold in (root / 'missing', OUTPUT):
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    self.api.build(gold, self.root / 'judge-map.json', root / 'bad')
+                self.assertFalse((root / 'bad').exists())
+
+    def test_changed_gold_labels_remain_invalid_even_after_local_rehash(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shutil.copytree(self.root / 'gold', root / 'forged-gold')
+            labels = json_lines(root / 'forged-gold/gold-labels.jsonl')
+            labels[0]['review']['dimensions']['planning']['score'] = 4
+            write_lines(root / 'forged-gold/gold-labels.jsonl', labels)
+            manifest = json.loads((root / 'forged-gold/manifest.json').read_text())
+            manifest['files_sha256']['gold-labels.jsonl'] = digest(root / 'forged-gold/gold-labels.jsonl')
+            write_json(root / 'forged-gold/manifest.json', manifest)
+            with self.assertRaisesRegex(ValueError, 'gold|Gold|adjudicat'):
+                self.api.build(root / 'forged-gold', self.root / 'judge-map.json', root / 'bad')
+            self.assertFalse((root / 'bad').exists())
+
+    def test_replay_has_exploratory_metrics_but_no_calibration_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mapping = copy.deepcopy(self.judge_map)
+            key = sorted(mapping)[0]
+            shutil.copytree(mapping[key], root / 'replay')
+            manifest = json.loads((root / 'replay/manifest.json').read_text())
+            manifest['mode'] = 'replay'
+            write_json(root / 'replay/manifest.json', manifest)
+            mapping[key] = str(root / 'replay')
+            write_json(root / 'map.json', mapping)
+            report = self.api.build(self.root / 'gold', root / 'map.json', root / 'analysis')
+            self.assertTrue(report['metric_thresholds_pass'])
+            self.assertFalse(report['calibration_pass'])
+            self.assertFalse(report['eligible_for_pilot'])
+            self.assertIn('replay_results_exploratory_only', report['unavailable_reasons'])
+
+    def test_wrong_manifest_model_fewshot_or_request_binding_rejected(self):
+        for mutation in ('model', 'fewshot', 'request', 'config_hash', 'returned_model'):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                mapping = copy.deepcopy(self.judge_map)
+                key = sorted(mapping)[0]
+                shutil.copytree(mapping[key], root / 'tampered')
+                manifest = json.loads((root / 'tampered/manifest.json').read_text())
+                if mutation == 'model':
+                    manifest['model_id'] = 'different-model'
+                elif mutation == 'fewshot':
+                    manifest['example_instance_ids'] = [key]
+                elif mutation == 'config_hash':
+                    manifest.pop('judge_config_sha256')
+                elif mutation == 'returned_model':
+                    response = json.loads((root / 'tampered/response.json').read_text())
+                    response['model'] = 'different-returned-model'
+                    manifest['returned_model'] = response['model']
+                    write_json(root / 'tampered/response.json', response)
+                    manifest['files_sha256']['response.json'] = digest(root / 'tampered/response.json')
+                else:
+                    request = json.loads((root / 'tampered/request.json').read_text())
+                    request['input_sha256'] = '0' * 64
+                    write_json(root / 'tampered/request.json', request)
+                    manifest['files_sha256']['request.json'] = digest(root / 'tampered/request.json')
+                write_json(root / 'tampered/manifest.json', manifest)
+                mapping[key] = str(root / 'tampered')
+                write_json(root / 'map.json', mapping)
+                with self.assertRaises(ValueError):
+                    self.api.build(self.root / 'gold', root / 'map.json', root / 'bad')
+                self.assertFalse((root / 'bad').exists())
+
+    def test_no_output_overwrite_and_incomplete_map_does_not_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with self.assertRaises((ValueError, FileExistsError)):
+                self.api.build(self.root / 'gold', self.root / 'judge-map.json', self.root / 'gold')
+            write_json(root / 'map.json', dict(list(self.judge_map.items())[:-1]))
+            report = self.api.build(self.root / 'gold', root / 'map.json', root / 'partial')
+            self.assertFalse(report['calibration_pass'])
+            self.assertFalse(report['eligible_for_pilot'])
+            self.assertEqual(len(report['counts']['missing_judge']), 1)
+
+    def test_analysis_cannot_be_written_inside_a_source_run(self):
+        output = Path(next(iter(self.mapping.values()))) / 'forbidden-calibration'
+        try:
+            with self.assertRaisesRegex(ValueError, 'source'):
+                self.api.build(self.root / 'gold', self.root / 'judge-map.json', output)
+            self.assertFalse(output.exists())
+        finally:
+            if output.exists():
+                shutil.rmtree(output)
+
+    def test_forged_scored_status_cannot_promote_abstained_judge_result(self):
+        from harness import judge_run
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mapping = copy.deepcopy(self.judge_map)
+            key = sorted(mapping)[0]
+            review = json.loads((Path(mapping[key]) / 'review.json').read_text())
+            response = {name: review[name] for name in ('trace_assessment', 'dimensions', 'attribution')}
+            response['dimensions']['planning'].update(status='insufficient_evidence', score=None,
+                                                       rationale='Fixture lacks criterion evidence', evidence=[])
+            with patch('harness.judge_run.request_completion', return_value={
+                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'usage': {}}):
+                result = judge_run.run(self.mapping[key], root / 'abstention')
+            self.assertEqual(result['status'], 'needs_review')
+            result['status'] = 'scored_candidate'
+            write_json(root / 'abstention/manifest.json', result)
+            mapping[key] = str(root / 'abstention')
+            write_json(root / 'map.json', mapping)
+            with self.assertRaisesRegex(ValueError, 'incomplete|review|evidence'):
+                self.api.build(self.root / 'gold', root / 'map.json', root / 'bad')
+            self.assertFalse((root / 'bad').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

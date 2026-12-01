@@ -1,0 +1,258 @@
+{
+  "source_count": 80,
+  "selected_count": 30,
+  "quotas": {
+    "简单": 9,
+    "中等": 15,
+    "困难": 6
+  },
+  "difficulty_counts": {
+    "简单": 9,
+    "中等": 15,
+    "困难": 6
+  },
+  "scene_dimensions": [
+    "priority",
+    "task_type",
+    "difficulty",
+    "dependency",
+    "input_clarity"
+  ],
+  "candidate_scene_count": 16,
+  "covered_scene_count": 16,
+  "missing_scene_keys": [],
+  "scene_cells": [
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "中等",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 5,
+      "selected_count": 3,
+      "selected_instance_ids": [
+        "matplotlib__matplotlib-22835",
+        "scikit-learn__scikit-learn-13584",
+        "scikit-learn__scikit-learn-15535"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 24,
+      "selected_count": 8,
+      "selected_instance_ids": [
+        "matplotlib__matplotlib-26020",
+        "psf__requests-1963",
+        "pylint-dev__pylint-7228",
+        "pytest-dev__pytest-7373",
+        "sphinx-doc__sphinx-8282",
+        "sphinx-doc__sphinx-8435",
+        "sympy__sympy-14317",
+        "sympy__sympy-21379"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "困难",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 5,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "matplotlib__matplotlib-22711"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 4,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "sympy__sympy-19007"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "简单",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 5,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "mwaskom__seaborn-3407"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "bug修复",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 15,
+      "selected_count": 5,
+      "selected_instance_ids": [
+        "astropy__astropy-6938",
+        "django__django-12113",
+        "mwaskom__seaborn-2848",
+        "pylint-dev__pylint-7993",
+        "pytest-dev__pytest-9359"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "功能新增",
+      "difficulty": "困难",
+      "dependency": "少量第三方依赖",
+      "input_clarity": "含复现线索",
+      "source_count": 1,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "scikit-learn__scikit-learn-25638"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "功能新增",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 1,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "astropy__astropy-14182"
+      ]
+    },
+    {
+      "priority": "P0",
+      "task_type": "功能新增",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "含复现线索",
+      "source_count": 1,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "pydata__xarray-4248"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "bug修复",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 7,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "django__django-14155"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "bug修复",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 3,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "pallets__flask-4045"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "bug修复",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 2,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "django__django-14855"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "功能新增",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 3,
+      "selected_count": 2,
+      "selected_instance_ids": [
+        "django__django-15996",
+        "psf__requests-863"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "功能新增",
+      "difficulty": "困难",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 2,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "django__django-11564"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "功能新增",
+      "difficulty": "简单",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 1,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "django__django-10924"
+      ]
+    },
+    {
+      "priority": "P1",
+      "task_type": "重构",
+      "difficulty": "中等",
+      "dependency": "待确认",
+      "input_clarity": "描述型待确认",
+      "source_count": 1,
+      "selected_count": 1,
+      "selected_instance_ids": [
+        "django__django-14752"
+      ]
+    }
+  ],
+  "source_repo_count": 12,
+  "selected_repo_count": 12,
+  "repo_counts": {
+    "astropy/astropy": 2,
+    "django/django": 7,
+    "matplotlib/matplotlib": 3,
+    "mwaskom/seaborn": 2,
+    "pallets/flask": 1,
+    "psf/requests": 2,
+    "pydata/xarray": 1,
+    "pylint-dev/pylint": 2,
+    "pytest-dev/pytest": 2,
+    "scikit-learn/scikit-learn": 3,
+    "sphinx-doc/sphinx": 2,
+    "sympy/sympy": 3
+  },
+  "missing_repos": [],
+  "boundary_signal_counts": {
+    "兼容性": 1,
+    "异常或报错": 15,
+    "性能或超时": 1,
+    "空值或空输入": 4
+  },
+  "process_score_balance": "not_observed",
+  "official_outcome_balance": "not_observed",
+  "rubric_boundary_coverage": "not_verified"
+}

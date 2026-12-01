@@ -1,0 +1,65 @@
+{
+  "derived_version": "swe-bench-lite-smoke-candidate-v2",
+  "status": "candidate_unreviewed",
+  "created_at": "2026-11-29T16:27:15.846117+08:00",
+  "timezone": "Asia/Shanghai",
+  "source": {
+    "dataset_id": "princeton-nlp/SWE-bench_Lite",
+    "split": "test",
+    "revision": "6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2",
+    "num_rows": 300,
+    "manifest_path": "data/raw/swe_bench_lite.manifest.json",
+    "manifest_sha256": "41e30412474db30dba9df0a1b56db84ada753a4eb5e64dcc3dbc67fbe177f884"
+  },
+  "parent": {
+    "derived_version": "swe-bench-lite-labeled-candidate-v1",
+    "path": "data/processed/layered-candidate-v1/all",
+    "manifest_sha256": "7506b982627f2dbe59af8a3545d61f7611979789eb9125efcb0c50e88f020606"
+  },
+  "num_rows": 20,
+  "rule_version": "swe-bench-lite-label-rules-v1",
+  "selection": {
+    "rule_version": "swe-bench-lite-selection-v2",
+    "seed": 20261129,
+    "method": "exact difficulty quotas; uncovered primary cells first, then deterministic diversity and balancing",
+    "quotas": {
+      "简单": 10,
+      "中等": 10,
+      "困难": 0
+    },
+    "eligibility": "P0 bug修复, simple/medium",
+    "primary_cell_dimensions": [
+      "priority",
+      "task_type",
+      "difficulty",
+      "dependency",
+      "input_clarity"
+    ],
+    "require_all_primary_cells": false,
+    "eligible_count": 86,
+    "representative_random_sample": false
+  },
+  "provenance": {
+    "source_files_sha256": {
+      "harness/layered_selection.py": "2767985efd8c5e53e67bd4e8564fcc22b6968bbcf98d08947f3970e21f22ac0e",
+      "harness/prepare_layered_v2.py": "34e6a3aef979f52bb0fce197036a78ef80c3c0739c2d35aa7ad656cdcfe375c1",
+      "harness/prepare_layered.py": "321391ed280daeee70d50613b71b5003f02bc08b4ea06b1f9c5021b35ea28c73",
+      "harness/dataset_labels.py": "f6432635255796c1fa6ca6b9d0e01b3c479ee7f3f1408ef1d4341ee9752f1716",
+      "harness/swebench_artifacts.py": "d3c3e60fcae7fe333bc26a68a92c0986352d6194b3c453dc8b042401a95ba284"
+    },
+    "selection_version": "swe-bench-lite-selection-v2",
+    "external_model_used": false,
+    "labels_changed": false
+  },
+  "agent_fields": [
+    "instance_id",
+    "repo",
+    "base_commit",
+    "problem_statement"
+  ],
+  "files_sha256": {
+    "agent-inputs.jsonl": "13a8d1d94b68e1e7158274cd3809fca505bcdff00676ab0d18739c6aee52d1f8",
+    "evaluation.jsonl": "f4de25f16ae297fda9b6623beb992a880d9af32e58e7ea7c78cfe641d39adfce",
+    "instance_ids.txt": "10ad0cd8fd2c8ebb770b3a4caebaf69c27953badd653d01579cd0776e9be56df"
+  }
+}

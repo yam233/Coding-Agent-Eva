@@ -1,0 +1,22 @@
+[
+  {
+    "instance_id": "django__django-14855",
+    "proxy_score": 1,
+    "reason": "v1估计难度1/2分界两侧候选；不是已验证的过程Rubric边界"
+  },
+  {
+    "instance_id": "django__django-14155",
+    "proxy_score": 2,
+    "reason": "v1估计难度1/2分界两侧候选；不是已验证的过程Rubric边界"
+  },
+  {
+    "instance_id": "django__django-15996",
+    "proxy_score": 3,
+    "reason": "v1估计难度3/4分界两侧候选；不是已验证的过程Rubric边界"
+  },
+  {
+    "instance_id": "sympy__sympy-19007",
+    "proxy_score": 4,
+    "reason": "v1估计难度3/4分界两侧候选；不是已验证的过程Rubric边界"
+  }
+]

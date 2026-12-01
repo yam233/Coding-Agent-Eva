@@ -1,0 +1,6 @@
+{
+  "chronicle/input/durations.py": "import re\n\n\ndef parse_duration_ms(text):\n    match = re.fullmatch(r'(\\d+(?:\\.\\d+)?)\\s*(ms|s)', text.strip())\n    if not match:\n        raise ValueError('invalid duration')\n    whole, separator, fraction = match.group(1).partition('.')\n    places = 3 if match.group(2) == 's' else 0\n    if any(digit != '0' for digit in fraction[places:]):\n        raise ValueError('fractional milliseconds are not supported')\n    return int(whole + fraction[:places].ljust(places, '0'))\n",
+  "chronicle/runtime/deadlines.py": "def deadline_ms(now_ms, duration_ms):\n    if type(now_ms) is not int or type(duration_ms) is not int:\n        raise ValueError('integer milliseconds required')\n    if now_ms < 0 or duration_ms < 0:\n        raise ValueError('negative timestamp or duration')\n    return now_ms + duration_ms\n",
+  "chronicle/storage/journal.py": "import json\n\n\ndef encode(events):\n    return json.dumps(list(events), sort_keys=True, separators=(',', ':'))\n\n\ndef decode(journal):\n    return json.loads(journal)\n",
+  "chronicle/reports/totals.py": "def summarize(events):\n    rows = list(events)\n    return {'count': len(rows),\n            'total_duration_ms': sum(row['duration_ms'] for row in rows)}\n"
+}

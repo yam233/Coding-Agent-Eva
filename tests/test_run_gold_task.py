@@ -1,0 +1,154 @@
+"""Runner boundaries only; tests never invoke models or Docker."""
+import copy
+import importlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from harness.openhands_config import ROOT
+from harness.prepare_gold import read_candidates
+
+
+def config():
+    value = json.loads((ROOT / 'config/swebench-smoke.json').read_text())
+    value.update(derived_dataset='data/processed/gold-candidate-v1',
+                 instance_id=read_candidates()[0][0]['instance_id'])
+    return value
+
+
+def events():
+    return [
+        {'id': 'a1', 'kind': 'ActionEvent', 'source': 'agent', 'tool_name': 'terminal', 'tool_call_id': 'c1',
+         'action': {'kind': 'TerminalAction', 'command': 'pytest'}},
+        {'id': 'o1', 'kind': 'ObservationEvent', 'source': 'environment', 'action_id': 'a1',
+         'tool_name': 'terminal', 'tool_call_id': 'c1', 'observation': {'kind': 'TerminalObservation',
+         'exit_code': 1, 'is_error': False, 'content': [{'type': 'text', 'text': 'failure'}]}},
+        {'id': 'e1', 'kind': 'ConversationErrorEvent', 'source': 'environment', 'code': 'MaxIterationsReached'},
+    ]
+
+
+class RunGoldTaskTests(unittest.TestCase):
+    def setUp(self):
+        self.assertIsNotNone(importlib.util.find_spec('harness.run_gold_task'))
+        self.api = importlib.import_module('harness.run_gold_task')
+
+    def test_load_only_selected_immutable_four_field_input(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td); path = root / 'cfg.json'; path.write_text(json.dumps(config()))
+            cfg, row, manifest, sources = self.api.load_task(path, root / 'run')
+            self.assertEqual(set(row), {'instance_id', 'repo', 'base_commit', 'problem_statement'})
+            self.assertEqual(manifest['num_rows'], 30)
+            self.assertIn(str(path.resolve()), sources)
+            self.assertEqual(cfg['temperature'], 0)
+            self.assertFalse((root / 'run').exists())
+
+    def test_rejects_changed_dataset_unselected_task_or_unpinned_image(self):
+        for key, value in [('derived_dataset', 'data/processed/smoke-v1'),
+                           ('instance_id', 'not-selected'), ('official_image', 'swebench/task:latest'),
+                           ('max_iterations', True), ('temperature', 1)]:
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as td:
+                root = Path(td); cfg = config(); cfg[key] = value
+                path = root / 'cfg.json'; path.write_text(json.dumps(cfg))
+                with self.assertRaises(ValueError):
+                    self.api.load_task(path, root / 'run')
+
+    def test_output_cannot_overwrite_or_enter_datasets(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); path=root/'cfg.json';path.write_text(json.dumps(config()))
+            with self.assertRaises(FileExistsError):
+                self.api.load_task(path,root)
+            with self.assertRaises(ValueError):
+                self.api.load_task(path,ROOT/'data/processed/gold-candidate-v1/new-run')
+
+    def test_task_config_cannot_change_between_loading_and_snapshot(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);path=root/'cfg.json';path.write_text(json.dumps(config()))
+            original=self.api.load_task
+            def changed(*args):
+                result=original(*args)
+                newer=config();newer['max_iterations']=1;path.write_text(json.dumps(newer))
+                return result
+            with patch('harness.run_gold_task.load_task',side_effect=changed), \
+                    patch('harness.run_gold_task.read_api_key') as credentials:
+                with self.assertRaisesRegex(ValueError,'Source config changed'):
+                    self.api.execute(path,root/'run')
+                credentials.assert_not_called()
+
+    def test_partial_export_requires_actual_budget_error_terminal_state_and_paired_tools(self):
+        self.assertTrue(self.api.can_export_partial('MaxIterationsReached','error',events()))
+        for reason,state,trace in [('TimeoutError','error',events()),('MaxIterationsReached','running',events()),
+                                   ('MaxIterationsReached','error',events()[:1]),
+                                   ('MaxIterationsReached','error',events()[:2])]:
+            self.assertFalse(self.api.can_export_partial(reason,state,trace))
+
+    def test_partial_export_rejects_unfinished_terminal_command(self):
+        for field, value in [('exit_code', -1), ('exit_code', None), ('timeout', True)]:
+            trace=events();trace[1]['observation'][field]=value
+            self.assertFalse(self.api.can_export_partial('MaxIterationsReached','error',trace))
+
+    def test_archive_deadline_interrupts_blocked_tar_stream(self):
+        read_fd, write_fd = os.pipe()
+        class BlockedCopy:
+            def __init__(self):
+                self.stdout=os.fdopen(read_fd,'rb');self.running=True
+            def poll(self):
+                return None if self.running else -9
+            def kill(self):
+                if self.running:
+                    self.running=False;os.close(write_fd)
+            def wait(self,timeout=None):
+                if self.running:
+                    raise AssertionError('Deadline must interrupt the blocking stream first')
+                return -9
+        process=BlockedCopy();trace=events()
+        folder='/workspace/conversations/abc/observations'
+        trace[1]['observation']['full_output_save_dir']=folder
+        with tempfile.TemporaryDirectory() as td, \
+                patch('harness.run_gold_task.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout=folder+'\n')), \
+                patch('harness.run_gold_task.subprocess.Popen',return_value=process):
+            started=time.monotonic()
+            try:
+                result=self.api.archive_outputs('container',trace,Path(td),[],timeout_seconds=.05)
+                self.assertLess(time.monotonic()-started,1.0)
+                self.assertIn('archive_timeout',[o['reason'] for o in result['omissions']])
+            finally:
+                process.kill();process.stdout.close()
+
+    def test_archive_references_are_narrow_and_never_testbed_or_secret_directories(self):
+        trace=events()
+        trace[1]['observation']['full_output_save_dir']='/workspace/conversations/abc/observations'
+        self.assertEqual(self.api.archive_directories(trace),['/workspace/conversations/abc/observations'])
+        for path in ['/testbed','/workspace','/.secrets','/workspace/../testbed','/etc','/workspace/conversations/abc']:
+            bad=copy.deepcopy(trace);bad[1]['observation']['full_output_save_dir']=path
+            self.assertEqual(self.api.archive_directories(bad),[])
+
+    def test_unknown_interrupt_closes_immediately_without_archive(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = {'status': 'failed', 'execution_status': 'running', 'termination_reason': 'TimeoutError'}
+            conversation = Mock()
+            with patch('harness.run_gold_task.archive_outputs') as archive:
+                self.api.finish_conversation(conversation, 'container', events(), Path(td), [], report)
+            archive.assert_not_called()
+            conversation.close.assert_called_once_with()
+            value = json.loads((Path(td) / 'tool-output-archive.json').read_text())
+            self.assertEqual(value['status'], 'skipped')
+
+    def test_verified_finished_run_archives_before_conversation_closes(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = {'status': 'patch_exported', 'execution_status': 'finished', 'partial_patch': False}
+            order=[];conversation=Mock();conversation.close.side_effect=lambda:order.append('close')
+            def collect(*args):
+                order.append('archive');return {'files': []}
+            with patch('harness.run_gold_task.archive_outputs', side_effect=collect):
+                self.api.finish_conversation(conversation, 'container', events(), Path(td), [], report)
+            self.assertEqual(order, ['archive','close'])
+
+
+if __name__ == '__main__':
+    unittest.main()

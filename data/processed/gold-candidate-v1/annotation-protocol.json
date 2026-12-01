@@ -1,0 +1,19 @@
+{
+  "expected_count": 30,
+  "min_pairs": 20,
+  "kappa_threshold": 0.7,
+  "primary_kappa": "unweighted",
+  "secondary_kappa": "linear",
+  "severe_disagreement": 2,
+  "self_repeat_min_days": 7,
+  "score_balance": {
+    "low_mean_max": 2,
+    "high_mean_min": 4,
+    "min_low": 5,
+    "min_high": 5,
+    "max_count_difference": 2,
+    "min_complete_numeric": 20
+  },
+  "mode": "unassigned",
+  "human_annotations_required": true
+}

@@ -1,0 +1,33 @@
+{
+  "rubric_version": "coding-rubric-v1",
+  "status": "initial_uncalibrated",
+  "created_at": "2026-11-30T15:36:13.855442+08:00",
+  "timezone": "Asia/Shanghai",
+  "config": {
+    "path": "config/coding-rubric-v1.json",
+    "sha256": "cc9b2ddd1665192fb86cd227b1f7da2fbcd80ddc76b356a717d91819113218aa"
+  },
+  "implementation_sha256": {
+    "harness/coding_rubric.py": "3b5ac7d0111e833bad957e2d142d881ae9af91426d4403eaf8a80d194e5e05ff",
+    "harness/trace_evidence.py": "0b445ad4fdfb709693ed66d4f351826010b453fea7fd6658322bca8c2e960d37",
+    "harness/hard_grade.py": "fd228331c95405b53ffe0537affa3f80b3030e1c070ac21c1deb5c45a56e2481",
+    "harness/score_run.py": "d0fb1ccc43049ebf4286771ba70d8bef90f26bdece1646a471e2bdc57d03aeca"
+  },
+  "documentation_sha256": {
+    "docs/coding-rubric.md": "ee32c727c1f9c406e02446a699a556c2ba31b6e214e149caae63b3ac5881b5de"
+  },
+  "official_grader": {
+    "version": "4.1.0",
+    "commit": "726c5461e2ef52d83cf1ea2107870a8bb3328d57"
+  },
+  "weights": {
+    "hard": 0.6,
+    "planning": 0.1,
+    "tool_use": 0.1,
+    "debugging": 0.1,
+    "context_management": 0.1
+  },
+  "formula": "60 * resolved + sum(10 * (score - 1) / 4)",
+  "incomplete_composite": null,
+  "calibration_completed": false
+}
