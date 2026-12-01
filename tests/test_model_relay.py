@@ -276,6 +276,25 @@ class ModelRelayTests(unittest.TestCase):
         self.assertEqual(json.loads(self.requests[0]['body'])['messages'],history)
         self.assertEqual(json.loads((self.root/'usage-summary.json').read_text())['attempts'],2)
 
+    def test_terminal_extra_part_fields_are_rejected_before_budget_evidence_or_upstream(self):
+        from harness.runtime.terminal_policy import POLICY
+
+        budget = {'version':'agent-budget-v1','estimator':'utf8-framed-v1',
+                  'max_total_tokens':100000,'max_output_tokens':4096}
+        with self.relay(resource_budget=budget, terminal_policy=POLICY) as relay:
+            for extra in ({'UPSTREAM_SECRET':'small'}, {'unused':'x'*5000}):
+                part = {'type':'text','text':'ok', **extra}
+                body = {'model':'deepseek-v4.1-flash', 'temperature':0, 'max_tokens':4096,
+                        'messages':[{'role':'assistant','tool_calls':[{'id':'c','function':{'name':'terminal'}}]},
+                                    {'role':'tool','tool_call_id':'c','content':[part]}]}
+                with self.subTest(field=next(iter(extra))):
+                    self.assertEqual(self.call(relay,json.dumps(body).encode())[0],400)
+        self.assertEqual(self.requests,[])
+        self.assertEqual((self.root/'usage-attempts.jsonl').read_bytes(), b'')
+        self.assertFalse((self.root/'terminal-views.jsonl').exists())
+        self.assertEqual(json.loads((self.root/'usage-summary.json').read_text())['attempts'],0)
+        self.assertNotIn('UPSTREAM_SECRET',(self.root/'model-requests.jsonl').read_text())
+
     def test_multipart_terminal_wire_evidence_matches_each_loopback_request(self):
         from harness.runtime.terminal_policy import POLICY
         forms = [

@@ -36,8 +36,11 @@ def wire_views(messages, limit):
         content = msg['content']
         if isinstance(content, str):
             visible_bytes = len(content.encode())
-        elif isinstance(content, list) and all(isinstance(part, dict) and part.get('type') == 'text'
-                                              and isinstance(part.get('text'), str) for part in content):
+        elif isinstance(content, list) and all(
+            isinstance(part, dict) and part.keys() == {'type', 'text'}
+            and part['type'] == 'text' and isinstance(part['text'], str)
+            for part in content
+        ):
             # Budget an extra separator byte between parts, as the SDK renderer does.
             # The receipt retains the unmodified content and its actual boundaries.
             visible_bytes = sum(len(part['text'].encode()) for part in content) + max(0, len(content) - 1)
