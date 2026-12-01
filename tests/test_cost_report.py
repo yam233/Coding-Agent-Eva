@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -145,6 +146,77 @@ class CostReportTests(unittest.TestCase):
                 (self.root/'run-map.json').write_text(json.dumps({'a':str(complete),'b':str(unfinished)}))
                 with self.assertRaises(ValueError):
                     cost_report.build_report(experiments=[self.root])
+
+    @patch('harness.cost_report.load_hard_grade',return_value={'status':'resolved','resolved':True})
+    def test_interrupted_journal_keeps_valid_prefix_without_completing_costs(self, _hard):
+        published = self.run_fixture('other','a',[1])
+        interrupted = self.root / 'runs/b'
+        interrupted.mkdir(parents=True)
+        condition = cost_report.agent_condition(json.loads((published / 'run.json').read_bytes()))
+        checkpoint = dict(run_id='interrupted', instance_id='b', condition=condition,
+                          condition_sha256=cost_report.fingerprint(condition))
+        (interrupted / 'runtime-state.json').write_text(json.dumps(checkpoint))
+        (self.root / 'run-map.json').write_text(json.dumps({'a': str(published), 'b': None}))
+        (self.root / 'progress.json').write_text(json.dumps({'states': {
+            'a': {'stage': 'completed'}, 'b': {'stage': 'agent_running'}}}))
+        ledger = BudgetLedger(policy(), output=interrupted)
+        ledger.reserve(40, 10, '1.1')
+        ledger.settle('1.1', {'prompt_tokens': 15, 'completion_tokens': 2, 'cost': .58})
+        ledger.reserve(40, 10, '1.2', retry=True)
+        journal = interrupted / 'usage-attempts.jsonl'
+        prefix = journal.read_bytes()
+        settlement = json.loads(prefix.splitlines()[1])
+        invalid_fee = {**settlement, 'attempt_id': '1.2', 'usage': dict(settlement['usage'], observed_cost_usd=-1)}
+        for suffix, status in ((b'', 'unfinalized'), (b'{"event":', 'partial_line'),
+                               (json.dumps(settlement).encode() + b'\n', 'invalid_record'),
+                               (json.dumps(invalid_fee).encode() + b'\n', 'invalid_record'),
+                               (json.dumps(dict(invalid_fee, usage=settlement['usage'], elapsed_seconds=-1)).encode()
+                                + b'\n', 'invalid_record'), (None, 'missing')):
+            with self.subTest(status=status):
+                if suffix is None:
+                    journal.unlink()
+                else:
+                    journal.write_bytes(prefix + suffix)
+                group, = cost_report.build_report(experiments=[self.root])['agent']
+                row, = (r for r in group['records'] if r['instance_id'] == 'b')
+                usage = row['usage']
+                self.assertEqual(usage['journal']['status'], status)
+                self.assertIsNone(group['observed_cost_per_pass_usd'])
+                self.assertIsNone(group['totals']['observed_cost_usd'])
+                self.assertIsNone(group['attempts'])
+                if suffix is not None:
+                    self.assertAlmostEqual(group['known_subtotals']['observed_cost_usd'], 1.58)
+                    self.assertEqual(usage['known_subtotals']['total_tokens'], 17)
+                    self.assertEqual(group['attempts_lower_bound'], 3)
+                    self.assertEqual(group['retry_attempts_lower_bound'], 1)
+                    self.assertEqual(usage['unsettled_attempts'], 1)
+                    self.assertEqual(usage['journal']['valid_records'], 3)
+
+    @patch('harness.cost_report.load_hard_grade',return_value={'status':'resolved','resolved':True})
+    def test_agent_copies_coalesce_and_conflicting_execution_is_rejected(self, _hard):
+        original = self.run_fixture('r1', 'a', [0.58])
+        archive = self.root / 'archive'
+        shutil.copytree(original, archive)
+        group, = cost_report.build_report(runs=[original, archive])['agent']
+        self.assertEqual((group['runs'], group['attempts'], group['observed_cost_per_pass_usd']), (1, 1, 0.58))
+        journal = archive / 'usage-attempts.jsonl'
+        contents = journal.read_bytes()
+        journal.write_bytes(contents + b'{"event":"settled"}\n')
+        with self.assertRaisesRegex(ValueError, 'Conflicting Agent'):
+            cost_report.build_report(runs=[original, archive])
+        journal.write_bytes(contents)
+        record = json.loads((archive / 'run.json').read_bytes())
+        record['config']['max_iterations'] = 10
+        (archive / 'run.json').write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, 'Conflicting Agent'):
+            cost_report.build_report(runs=[original, archive])
+
+    def test_legacy_judge_marks_source_binding_as_unverified(self):
+        self.run_fixture('r1','a',[1])
+        judge = self.judge_receipt({'usage': {'cost': .25}})
+        group, = cost_report.build_report(judges=[judge])['judge']
+        self.assertEqual(group['records'][0]['source_run_binding'], 'legacy_unverified')
+        self.assertIsNone(group['condition']['agent_condition'])
 
     def judge_receipt(self, response, failure=None):
         folder = self.root/'judge'

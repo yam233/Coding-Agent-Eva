@@ -258,7 +258,8 @@ def verify_pilot(folder, expected_condition):
             or mapping != _json(folder / 'judge-map.json', bound)):
         raise ValueError('Judge calibration does not reproduce an eligible pilot')
     _check_sources(bound)
-    return bound
+    returned_model, = derived['returned_models']
+    return bound, returned_model
 
 
 def build(gold_dir, judge_map_path, output, candidates=OUTPUT):

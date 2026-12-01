@@ -60,6 +60,8 @@ class Admission:
         self._calibration = Path(calibration).resolve() if calibration is not None else None
         self._check_plan = check_plan
         self._purpose = purpose
+        self._pilot_models = {}
+        self._model_drift = False
         self._slots = {}
         self._spent = set()
         self._lock = Lock()
@@ -92,12 +94,20 @@ class Admission:
         if calibration is not None:
             from harness.grading.judge.calibrate_judge import verify_pilot
             for cfg in {key[1] for key in self._slots}:
-                self._bind_sources(verify_pilot(calibration, condition(cfg)))
+                sources, model = verify_pilot(calibration, condition(cfg))
+                self._bind_sources(sources)
+                self._pilot_models[cfg] = model
         self._check_sources()
 
     @property
     def purpose(self):
         return self._purpose
+
+    @property
+    def source_bundles(self):
+        # Calibration can bind gold, candidate results and runs outside this
+        # batch. Adding a cache file inside any of them changes its inventory.
+        return {p.parent for p in map(Path, self._sources) if p.name in ('run.json', 'manifest.json')}
 
     def _bind_sources(self, sources):
         for path, sha in sources.items():
@@ -117,8 +127,19 @@ class Admission:
         self._check_sources()
         return key
 
+    def accepts_returned_model(self, config, model):
+        if self._calibration is None:
+            return True
+        with self._lock:
+            if model == self._pilot_models[Path(config).resolve()]:
+                return True
+            self._model_drift = True
+            return False
+
     def consume(self, folder, config, cache_key, *, check_target=None):
         with self._lock:
+            if self._model_drift:
+                raise ValueError('Pilot paid slots closed after returned model drift')
             key = self.check(folder, config, cache_key)
             if key in self._spent:
                 raise ValueError('Judge request plan slot already consumed')
@@ -126,7 +147,9 @@ class Admission:
                 from harness.grading.judge.calibrate_judge import verify_pilot
                 # A new official report or extra file is invisible to an inventory
                 # of prior hashes. Reproduce the entire calibration before a POST.
-                verify_pilot(self._calibration, self._slots[key])
+                _, model = verify_pilot(self._calibration, self._slots[key])
+                if model != self._pilot_models[key[1]]:
+                    raise ValueError('Pilot calibration returned model changed')
                 self.check(folder, config, cache_key)
             if self._check_plan is not None:
                 self._check_plan()

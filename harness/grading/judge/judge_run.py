@@ -107,9 +107,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         purpose = admission.purpose
         if fresh_candidate and purpose != 'candidate':
             raise ValueError('Only selected candidate trials can request a fresh result')
-        cache_dir = Path(cache_dir or cache.DEFAULT_DIR).resolve()
-        if any(cache_dir.is_relative_to(p) for p in (run_dir, output, (ROOT / 'data').resolve())):
-            raise ValueError('Judge cache overlaps protected inputs or output')
+        cache_dir = cache.directory(cache_dir, (run_dir, output, ROOT / 'data', config_path, *admission.source_bundles))
     elif fresh_candidate or admission is not None or calibration is not None or purpose != 'candidate':
         raise ValueError('Paid operation options require live mode')
     if grade_if_missing:
@@ -257,6 +255,9 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                               'input_sha256': request['input_sha256'], 'timestamp': now(), 'response_sha256': object_digest(response),
                               'parser_sha256': sources[str(ROOT / 'harness/grading/judge/judge_prompt.py')]}
                 dump(staging / 'response.json', response)
+                if admission and not admission.accepts_returned_model(config_path, response['model']):
+                    stage = 'pilot_model_drift'
+                    raise ValueError('Pilot response differs from the calibrated model')
                 if response['finish_reason'] != 'stop' and not legacy_bare:
                     raise ValueError('Incomplete Judge response')
                 if not legacy_bare:
@@ -282,6 +283,8 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
             failed_receipt = getattr(exc, 'receipt', None)
             if attempt_id and failed_receipt:
                 response = visible_response(failed_receipt)
+                if response['model'] is not None and not admission.accepts_returned_model(config_path, response['model']):
+                    failure['stage'] = 'pilot_model_drift'
                 dump(staging / 'response.json', response)
             dump(staging / 'failure.json', failure)
         status = 'request_prepared' if not execute else 'scored_candidate'

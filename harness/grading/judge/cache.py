@@ -17,6 +17,16 @@ from harness.runtime.usage import strict_json, validate_normalized_usage
 DEFAULT_DIR = ROOT / '.cache/judge-v2'
 
 
+def directory(path, protected):
+    """Resolve the effective cache once, before any operation writes artifacts."""
+    folder = Path(path or DEFAULT_DIR).expanduser().resolve()
+    for path in protected:
+        source = Path(path).resolve()
+        if folder.is_relative_to(source) or source.is_relative_to(folder):
+            raise ValueError('Judge cache overlaps protected inputs or output')
+    return folder
+
+
 def request_fingerprints(request, config, condition, task, evidence, terminal_hashes):
     body = wire_body(request['messages'], config)
     wire_hash = hashlib.sha256(body).hexdigest()

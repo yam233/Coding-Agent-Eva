@@ -101,8 +101,15 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
                str(Path(__file__).resolve()): digest(Path(__file__))}
     _unchanged(sources)
     cases = _preflight(mapping, output)
+    protected = [output, ROOT / 'data', run_map_path, config_path,
+                 *(Path(c['run_dir']) for c in cases if c['run_dir'])]
+    if calibration is not None:
+        protected.append(Path(calibration))
+    cache_dir = cache.directory(cache_dir, protected)
     plan = [(c['run_dir'], config_path) for c in cases if c['status'] == 'ready']
     admission = policy.Admission(plan, purpose=purpose, calibration=calibration) if plan else None
+    if admission:
+        cache.directory(cache_dir, admission.source_bundles)
     if fresh_candidate and purpose != 'candidate':
         raise ValueError('Only selected candidate trials can request a fresh result')
     _unchanged(sources)

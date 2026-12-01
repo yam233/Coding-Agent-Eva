@@ -214,6 +214,74 @@ def settle_token_reservation(normalized, input_bound, output_cap):
     return charge, input_floor > input_bound or output_floor > output_cap or observed > reserved
 
 
+def _journal_event(record, reserved, settled):
+    if not isinstance(record, dict) or not isinstance(record.get('attempt_id'), str) or not record['attempt_id']:
+        raise ValueError('Invalid journal attempt ID')
+    timestamp = record.get('timestamp')
+    if not isinstance(timestamp, str) or datetime.fromisoformat(timestamp).tzinfo is None:
+        raise ValueError('Invalid journal timestamp')
+    attempt = record['attempt_id']
+    if record.get('event') == 'reserved':
+        inputs, outputs = record.get('input_upper_bound'), record.get('output_cap')
+        money = record.get('reserved_usd')
+        if (attempt in reserved or not _count(inputs) or not _count(outputs) or outputs > 4096
+                or type(record.get('retry')) is not bool or not isinstance(money, dict)
+                or money.keys() - MONEY.keys() or any(_amount(n) is None for n in money.values())):
+            raise ValueError('Invalid journal reservation')
+        reserved[attempt] = (inputs, outputs, record['retry'])
+        return
+    if record.get('event') != 'settled' or attempt not in reserved or attempt in settled:
+        raise ValueError('Settlement requires a unique matching reservation')
+    status = record.get('http_status')
+    if (_amount(record.get('elapsed_seconds')) is None or 'http_status' not in record
+            or status is not None and (type(status) is not int or not 100 <= status <= 599)):
+        raise ValueError('Invalid journal settlement metadata')
+    usage = record.get('usage')
+    validate_normalized_usage(usage)
+    if (usage.keys() != normalize_usage(None).keys() or usage['billed_tokens'].keys() != set(BILLED)
+            or usage['billing_source'] not in (None, 'free', 'balance', 'go', 'go-plus', 'byok')):
+        raise ValueError('Invalid journal usage schema')
+    total = usage['total_tokens']
+    if total is not None and (usage['input_tokens'] is None or usage['output_tokens'] is None
+            or total != usage['input_tokens'] + usage['output_tokens']
+            or usage['reported_total_tokens'] not in (None, total)):
+        raise ValueError('Invalid journal token total')
+    inputs, outputs, _ = reserved[attempt]
+    accounted, _ = settle_token_reservation(usage, inputs, outputs)
+    if _count(record.get('accounted_tokens')) != accounted:
+        raise ValueError('Invalid journal token settlement')
+    settled[attempt] = usage
+
+
+def interrupted_usage(folder):
+    """Recover only an intact prefix. An unpublished ledger has no completeness seal."""
+    path = Path(folder) / 'usage-attempts.jsonl'
+    reserved, settled = {}, {}
+    journal = {'path': str(path), 'status': 'unfinalized', 'valid_records': 0}
+    try:
+        with path.open('rb') as stream:
+            for number, raw in enumerate(stream, 1):
+                if not raw.endswith(b'\n'):
+                    journal.update(status='partial_line', stopped_at_line=number)
+                    break
+                try:
+                    _journal_event(strict_json(raw), reserved, settled)
+                except (ValueError, RecursionError):
+                    journal.update(status='invalid_record', stopped_at_line=number)
+                    break
+                journal['valid_records'] += 1
+    except FileNotFoundError:
+        journal['status'] = 'missing'
+    except OSError:
+        journal['status'] = 'unreadable'
+    usage = aggregate_usage(list(settled.values()))
+    usage.update(totals=dict.fromkeys(METRICS), attempts=None, retry_attempts=None,
+                 unknown_usage_attempts=None, attempts_lower_bound=len(reserved),
+                 retry_attempts_lower_bound=sum(retry for _, _, retry in reserved.values()),
+                 unsettled_attempts=len(reserved) - len(settled), journal=journal)
+    return usage
+
+
 class BudgetLedger:
     def __init__(self, config, model=None, output=None):
         validate_budget(config, model)

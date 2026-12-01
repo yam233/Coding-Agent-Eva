@@ -104,6 +104,69 @@ class JudgeBoundaryTests(unittest.TestCase):
         self.assertEqual(second, first)
         self.assertEqual(len(self.posts), 1)
 
+    def test_batch_rejects_cache_overlap_before_staging_grading_or_post(self):
+        from harness.grading.judge import cache
+        runs = sorted([self.run_dir, self.fixture(self.rows[1])])
+        mapping = self.root / 'map.json'
+        write_json(mapping, {run.name: str(run) for run in runs})
+        alias = self.root / 'link-to-later-run'
+        alias.symlink_to(runs[1], target_is_directory=True)
+        layouts = [('output', 'output/cache'), ('cache/sub/output', 'cache'), ('same', 'same'),
+                   ('later', alias / 'cache'), ('ancestor', runs[0].parent)]
+        for out, location in layouts:
+            with self.subTest(out=out), patch.object(cache, 'DEFAULT_DIR', self.root / location), \
+                    patch.object(judge_run, '_grade') as grade, \
+                    patch.object(judge_batch.tempfile, 'mkdtemp', wraps=tempfile.mkdtemp) as staging:
+                with self.assertRaisesRegex(ValueError, 'cache'):
+                    judge_batch.build(mapping, self.root / out, grade_if_missing=True)
+                staging.assert_not_called()
+                grade.assert_not_called()
+                self.assertEqual(self.posts, [])
+
+    def test_verified_pilot_cohort_directories_are_protected_before_batch_staging(self):
+        from harness.grading.judge import calibrate_judge
+        protected = self.root / 'previous-candidate'
+        protected.mkdir()
+        bundle = protected / 'manifest.json'
+        write_json(bundle, {'fixture': True})
+        cohort = {str(bundle): judge_run.digest(bundle)}
+        mapping = self.root / 'map.json'
+        write_json(mapping, {self.run_dir.name: str(self.run_dir)})
+        with patch.object(calibrate_judge, 'verify_pilot', return_value=(cohort, 'fixture-model')), \
+                patch.object(judge_run, '_grade') as grade:
+            with self.assertRaisesRegex(ValueError, 'cache'):
+                judge_batch.build(mapping, self.root / 'batch', grade_if_missing=True, purpose='pilot',
+                                  calibration=self.root / 'calibration', cache_dir=protected / 'cache')
+            grade.assert_not_called()
+        self.assertFalse((protected / 'cache').exists())
+        self.assertEqual(self.posts, [])
+
+    def test_malformed_answer_with_model_drift_also_closes_pilot(self):
+        from harness.grading.judge import calibrate_judge, policy
+        second = self.fixture(self.rows[1])
+        def invalid(request, timeout):
+            self.posts.append(request.data)
+            return Response(json.dumps({'model': 'new-backend', 'choices': [], 'usage': {'cost': 1}}).encode())
+        judge_client.build_opener.return_value.open.side_effect = invalid
+        with patch.object(calibrate_judge, 'verify_pilot', return_value=({}, 'calibrated-backend')):
+            plan = policy.Admission([(r, judge_run.CONFIG_PATH) for r in (self.run_dir, second)],
+                                    purpose='pilot', calibration=self.root / 'calibration')
+            first = self.judge('first', admission=plan)
+            judge_run.run(second, self.root / 'second', admission=plan, cache_dir=self.cache)
+        self.assertEqual(first['returned_model'], 'new-backend')
+        self.assertEqual(first['status'], 'needs_review')
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(build_report(judges=[self.root / 'first'])['judge'][0]['totals']['observed_cost_usd'], 1)
+
+    def test_standalone_judge_detects_source_config_change(self):
+        self.judge('live')
+        source = self.run_dir / 'run.json'
+        run = json.loads(source.read_bytes())
+        run.setdefault('config', {})['max_iterations'] = 11
+        write_json(source, run)
+        with self.assertRaisesRegex(ValueError, 'source run'):
+            build_report(judges=[self.root / 'live'])
+
     def test_batch_rechecks_earlier_child_sources_before_outer_rename(self):
         runs = sorted([self.run_dir, self.fixture(self.rows[1])])
         path = self.root / 'batch-map.json'
@@ -171,13 +234,13 @@ class JudgeBoundaryTests(unittest.TestCase):
         invocation = self.run_dir / 'grading/invocation.json'
         def changed_events(*args):
             events_path.write_bytes(original + b'\n')
-            return {}
+            return {}, 'fixture-model'
         def new_official(*args):
             write_json(invocation, {})
-            return {}
+            return {}, 'fixture-model'
         # The full cohort evaluator is covered separately. Its return schedules
         # a deterministic change in this target while the cohort is being read.
-        with patch.object(calibrate_judge, 'verify_pilot', return_value={}):
+        with patch.object(calibrate_judge, 'verify_pilot', return_value=({}, 'fixture-model')):
             plan = policy.Admission([cell], purpose='pilot', calibration=self.root / 'calibration',
                                     expected_keys={cell: prepared['cache_key']})
         for label, mutate in [('events', changed_events), ('official', new_official)]:
@@ -188,7 +251,7 @@ class JudgeBoundaryTests(unittest.TestCase):
             self.assertFalse(list((self.cache / 'attempts').glob('*.json')))
             events_path.write_bytes(original)
             invocation.unlink(missing_ok=True)
-        with patch.object(calibrate_judge, 'verify_pilot', return_value={}):
+        with patch.object(calibrate_judge, 'verify_pilot', return_value=({}, 'fixture-model')):
             self.assertEqual(self.judge('restored', admission=plan)['status'], 'scored_candidate')
         self.assertEqual(len(self.posts), 1)
 

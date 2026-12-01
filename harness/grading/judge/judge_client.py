@@ -155,6 +155,8 @@ def _result(raw):
     def invalid(reason):
         error = JudgeClientError(reason)
         error.receipt = accounting
+        if isinstance(value.get('model'), str):
+            error.receipt['model'] = value['model']
         return error
 
     if usage is not None and (not isinstance(usage, dict) or any(
@@ -172,8 +174,6 @@ def _result(raw):
         message = choice.get('message')
         if isinstance(message, dict) and isinstance(message.get('content'), str):
             error.receipt['content'] = message['content']
-        if isinstance(value.get('model'), str):
-            error.receipt['model'] = value['model']
         raise error
     message = choice.get('message')
     if (not isinstance(message, dict) or not isinstance(message.get('content'), str)

@@ -217,6 +217,17 @@ class GoldBatchStopTests(unittest.TestCase):
         path.write_text(json.dumps(value))
         return path
 
+    def test_public_limit_rejects_negative_before_lock_and_zero_selects_no_work(self):
+        with patch.object(self.api, 'bounded_command', return_value=1) as command:
+            with self.assertRaisesRegex(ValueError, 'limit'):
+                self.api.build(self.registry, self.output, limit=-1)
+            command.assert_not_called()
+        self.assertFalse(self.output.exists())
+        result = self.api.build(self.registry, self.output, limit=0)
+        self.assertTrue(all(row['stage'] == 'pending' for row in result['states'].values()))
+        self.assertEqual(self.commands, [])
+        self.api.prepare_image.assert_not_called()
+
     def test_api_rejects_cleanup_before_output_image_or_container_work(self):
         for policy in (None, self.bounded_policy()):
             with self.subTest(policy=policy), \

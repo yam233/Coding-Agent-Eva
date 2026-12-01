@@ -334,6 +334,8 @@ def prepare_image(record, cfg, case):
 
 def build(registry_path, output, model='flash', limit=None, cleanup=False, agent_environment=None,
           execution_policy=None, seed_run_map=None):
+    if limit is not None and (type(limit) is not int or limit < 0):
+        raise ValueError('Batch limit must be a nonnegative integer')
     if cleanup:
         raise ValueError('Image cleanup is incompatible with runtime image retention')
     if seed_run_map is not None and execution_policy is None:

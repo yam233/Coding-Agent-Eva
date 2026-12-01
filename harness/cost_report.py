@@ -11,7 +11,7 @@ from harness.grading.hard_grade import load_hard_grade
 from harness.grading.judge import attempts as judge_journal
 from harness.runtime.run_gold_task import agent_condition
 from harness.runtime.usage import (
-    METRICS, aggregate_usage, fingerprint, normalize_usage, strict_json, validate_normalized_usage,
+    METRICS, aggregate_usage, fingerprint, interrupted_usage, normalize_usage, strict_json, validate_normalized_usage,
 )
 
 
@@ -69,14 +69,25 @@ def _judge_usage(normalized, attempted):
 def _judge_row(folder):
     manifest = _read(folder / 'manifest.json')
     source = Path(manifest['source_run_dir']).resolve()
-    run = _read(source / 'run.json')
+    run_path = source / 'run.json'
+    raw = run_path.read_bytes()
+    binding = 'legacy_unverified'
+    if 'source_files_sha256' in manifest or 'condition' in manifest:
+        sources = manifest.get('source_files_sha256')
+        if not isinstance(sources, dict) or sources.get(str(run_path)) != hashlib.sha256(raw).hexdigest():
+            raise ValueError('Judge source run differs from the recorded hash')
+        binding = 'sha256_verified'
+    run = strict_json(raw)
     if any(run[k] != manifest['identity'][k] for k in ('run_id', 'instance_id')):
         raise ValueError('Judge source run identity mismatch')
     condition = {k: manifest.get(k) for k in ('judge_version', 'model_id', 'judge_config_sha256',
                                                'prompt_version', 'prompt_sha256', 'policy_sha256')}
     if 'condition' in manifest:
         condition['judge_condition'] = manifest['condition']
-    condition['agent_condition'] = fingerprint(agent_condition(run))
+    if binding == 'sha256_verified':
+        condition['agent_condition'] = fingerprint(agent_condition(run))
+    else:
+        condition.update(agent_condition=None, legacy_source_identity=manifest['identity'])
     mode = manifest['mode']
     if mode not in ('live', 'replay', 'prepare', 'cache_reused'):
         raise ValueError('Unknown Judge execution mode')
@@ -107,7 +118,7 @@ def _judge_row(folder):
         attempted = not reused and failure.get('stage') != 'prepare'
     summary = _judge_usage(normalized, attempted)
     row = _row(source, run, condition, reused, manifest['status'], summary, manifest.get('phase_elapsed_seconds'))
-    row.update(artifact=str(folder), mode=mode, attempt_id=execution.get('attempt_id'))
+    row.update(artifact=str(folder), mode=mode, attempt_id=execution.get('attempt_id'), source_run_binding=binding)
     if row['attempt_id']:
         row.update(cache_key=execution.get('cache_key'), wire_sha256=manifest.get('wire_sha256'),
                    identity_sha256=fingerprint(manifest['identity']), usage_sha256=fingerprint(normalized),
@@ -183,6 +194,9 @@ def _groups(rows):
                        'distinct_resolved': len(passes), 'resolved_instances': sorted(passes),
                        'attempts': _sum_complete([u['attempts'] for u in usages]),
                        'retry_attempts': _sum_complete([u.get('retry_attempts') for u in usages]),
+                       'attempts_lower_bound': sum(u.get('attempts_lower_bound', u['attempts']) or 0 for u in usages),
+                       'retry_attempts_lower_bound': sum(u.get('retry_attempts_lower_bound', u.get('retry_attempts')) or 0
+                                                         for u in usages),
                        'unknown_usage_attempts': _sum_complete([u['unknown_usage_attempts'] for u in usages]),
                        'statuses': dict(Counter(r['status'] for r in live)), 'totals': totals,
                        'known_subtotals': known, 'observed_cost_per_pass_usd': cost / len(passes)
@@ -205,8 +219,7 @@ def _interrupted_row(folder, instance, state):
             'status': 'unfinalized', 'reused': False, 'hard_status': 'not_evaluated', 'resolved': None,
             'batch_stage': state.get('stage'), 'batch_error': state.get('error_type'),
             'phase_elapsed_seconds': {'batch': state.get('phase_elapsed_seconds', {})},
-            'usage': {'attempts': None, 'retry_attempts': None, 'unknown_usage_attempts': None,
-                      'known_subtotals': {}, 'totals': dict.fromkeys(METRICS)}}
+            'usage': interrupted_usage(folder)}
 
 
 def _run_record(folder, *, unpublished=False):
@@ -218,7 +231,7 @@ def _run_record(folder, *, unpublished=False):
         if not isinstance(run, dict) or any(not isinstance(run.get(key), str) or not run[key]
                                             for key in ('instance_id', 'run_id', 'status')):
             raise ValueError('Incomplete final run metadata')
-        return run, None
+        return run, hashlib.sha256(raw).hexdigest(), None
     except (OSError, ValueError, RecursionError) as error:
         if not unpublished:
             raise
@@ -226,12 +239,27 @@ def _run_record(folder, *, unpublished=False):
         if raw is not None:
             diagnostic['sha256'] = hashlib.sha256(raw).hexdigest()
             diagnostic['bytes'] = len(raw)
-        return None, diagnostic
+        return None, None, diagnostic
+
+
+def _execution_evidence(folder):
+    hashes = {}
+    for name in ('events.jsonl', 'usage-attempts.jsonl'):
+        path = folder / name
+        if path.is_file():
+            digest = hashlib.sha256()
+            with path.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            hashes[name] = digest.hexdigest()
+    return hashes
 
 
 def build_report(*, runs=(), experiments=(), judges=(), judge_attempts=()):
-    selected = {(folder, False): ({}, _run_record(folder)[0])
-                for folder in {Path(p).resolve() for p in runs}}
+    selected = {}
+    for folder in {Path(p).resolve() for p in runs}:
+        run, record_hash, _ = _run_record(folder)
+        selected[folder, False] = {}, run, record_hash
     agent_rows, unattributed = [], []
     for experiment in {Path(p).resolve() for p in experiments}:
         mapping = _read(experiment / 'run-map.json')
@@ -243,7 +271,7 @@ def build_report(*, runs=(), experiments=(), judges=(), judge_attempts=()):
             folder = experiment / 'runs' / instance if ref is None else Path(ref).resolve()
             if ref is None and not folder.exists() and state.get('stage') != 'agent_running':
                 continue
-            run, error = _run_record(folder, unpublished=ref is None)
+            run, record_hash, error = _run_record(folder, unpublished=ref is None)
             if error is not None:
                 incomplete = _interrupted_row(folder, instance, state)
                 incomplete['final_record_error'] = error
@@ -254,15 +282,26 @@ def build_report(*, runs=(), experiments=(), judges=(), judge_attempts=()):
                 continue
             if run['instance_id'] != instance:
                 raise ValueError('Batch run map identity mismatch')
-            selected[folder, state.get('reused_historical_run') is True] = state, run
-    for (folder, reused), (state, run) in sorted(selected.items()):
+            selected[folder, state.get('reused_historical_run') is True] = state, run, record_hash
+    executions, references = {}, set()
+    for (folder, reused), (state, run, record_hash) in sorted(selected.items()):
         condition = agent_condition(run)
         if run.get('condition_sha256', fingerprint(condition)) != fingerprint(condition):
             raise ValueError('Agent condition differs from recorded fingerprint')
         phases = {'runner':run.get('phase_elapsed_seconds', {}), 'batch':state.get('phase_elapsed_seconds', {})}
         row = _row(folder, run, condition, reused, run['status'], _agent_usage(folder, run), phases)
         row.update(termination_reason=run.get('termination_reason'), batch_error=state.get('error_type'))
-        agent_rows.append(row)
+        # The runner assigns one ID per execution. Validate the record and its
+        # bound usage on every copy, including historical references.
+        signature = (record_hash, row['hard_status'], row['resolved'])
+        prior_folder, prior_signature = executions.setdefault(run['run_id'], (folder, signature))
+        if (prior_signature != signature or
+                prior_folder != folder and _execution_evidence(prior_folder) != _execution_evidence(folder)):
+            raise ValueError('Conflicting Agent archives for the same execution')
+        reference = run['run_id'], reused
+        if reference not in references:
+            references.add(reference)
+            agent_rows.append(row)
     judge_rows = _judge_rows(judges, judge_attempts)
     groups = _groups(agent_rows)
     if unattributed:

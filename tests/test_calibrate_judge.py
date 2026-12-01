@@ -77,7 +77,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             response = {key: review[key] for key in ('trace_assessment', 'dimensions', 'attribution')}
             out = cls.root / 'judges' / review['identity']['instance_id']
             with patch('harness.grading.judge.judge_run.request_completion', side_effect=lambda *a, before_send: (before_send(), {
-                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'finish_reason': 'stop', 'usage': {}})[1]):
+                    'content': json.dumps(response), 'model': 'verified-serving-alias', 'finish_reason': 'stop', 'usage': {}})[1]):
                 result = judge_run.run(wrapper['run_dir'], out, cache_dir=cls.root / 'cache')
             if result['status'] != 'scored_candidate':
                 raise AssertionError('Synthetic Judge fixture did not validate')
@@ -124,6 +124,51 @@ class CalibrateJudgeTests(unittest.TestCase):
             (output / 'calibration.json').write_bytes(b'{}')
             with self.assertRaisesRegex(ValueError, 'changed'):
                 plan.check(run, judge_run.CONFIG_PATH)
+
+    def test_pilot_models_match_calibration_for_live_and_cached_results(self):
+        from harness.cost_report import build_report
+        from harness.grading.judge import judge_batch, judge_run
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            calibration = root / 'calibration'
+            result = self.api.build(self.root / 'gold', self.root / 'judge-map.json', calibration)
+            self.assertTrue(result['provider_model_alias_differs'])
+            self.assertEqual(result['returned_models'], ['verified-serving-alias'])
+            first, second = sorted(self.mapping)[:2]
+            mapping = root / 'map.json'
+            write_json(mapping, {k: self.mapping[k] for k in (first, second)})
+            response = json.loads((Path(self.judge_map[first]) / 'response.json').read_bytes())
+            alias_hit = judge_run.run(self.mapping[first], root / 'alias-hit', purpose='pilot',
+                                      calibration=calibration, cache_dir=self.root / 'cache')
+            self.assertEqual((alias_hit['status'], alias_hit['mode']), ('scored_candidate', 'cache_reused'))
+            def differing_model(*args, before_send):
+                before_send()
+                return dict(content=response['content'], model='new-serving-model',
+                            finish_reason='stop', usage={'cost': 0.58})
+
+            for preseed in (False, True):
+                case = root / str(preseed)
+                cache = case / 'cache'
+                with self.subTest(preseed=preseed), patch.object(
+                        judge_run, 'request_completion', side_effect=differing_model):
+                    if preseed:
+                        judge_run.run(self.mapping[first], case / 'diagnostic', purpose='diagnostic',
+                                      cache_dir=cache)
+                    batch = case / 'batch'
+                    judge_batch.build(mapping, batch, purpose='pilot', calibration=calibration, cache_dir=cache)
+                    child = batch / 'results/0001'
+                    manifest = json.loads((child / 'manifest.json').read_bytes())
+                    self.assertEqual(manifest['status'], 'needs_review')
+                    self.assertEqual(manifest['mode'], 'cache_reused' if preseed else 'live')
+                    self.assertEqual(manifest['returned_model'], 'new-serving-model')
+                    self.assertEqual(json.loads((child / 'response.json').read_bytes())['content'], response['content'])
+                    self.assertEqual(json.loads((child / 'failure.json').read_bytes())['stage'], 'pilot_model_drift')
+                    self.assertFalse((child / 'review.json').exists())
+                    self.assertEqual(json.loads((batch / 'judge-map.json').read_bytes()), {})
+                    self.assertEqual(len(list(cache.glob('*.json'))), int(preseed))
+                    group, = build_report(judge_attempts=[cache / 'attempts'])['judge']
+                    self.assertEqual(group['attempts'], 1)
+                    self.assertEqual(group['known_subtotals']['observed_cost_usd'], 0.58)
 
     def test_missing_or_candidate_gold_is_rejected_without_output(self):
         with tempfile.TemporaryDirectory() as td:
