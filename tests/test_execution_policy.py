@@ -1,5 +1,6 @@
 import copy
 import json
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,6 +17,15 @@ def policy():
 
 
 class ExecutionPolicyTests(unittest.TestCase):
+    def test_new_batches_bind_resource_limits_and_legacy_policy_stays_distinct(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(batch_run, '_build') as invoke:
+            batch_run.build('registry', td)
+            bound, _ = batch_run.load_execution_policy(invoke.call_args.args[5])
+        cfg = batch_run.apply_execution_policy({}, bound)
+        self.assertEqual(cfg['resource_budget']['max_total_tokens'], 1_000_000)
+        self.assertEqual(cfg['execution_policy_version'], 'execution-budget-v1')
+        self.assertNotIn('resource_budget', batch_run.apply_execution_policy({}, policy()))
+
     def test_five_minute_policy_requires_bounded_agent_and_verified_mirror(self):
         content = dict(policy(), version='gold30-execution-policy-v2',
                        agent_timeout_seconds=300,

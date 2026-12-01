@@ -23,6 +23,7 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
+from harness.runtime.usage import fingerprint, validate_budget
 from harness.runtime.openhands_config import ROOT, read_api_key, select_model
 from harness.runtime.prepare_images import prepared_agent_id, task_image_recipe, verify_recipe_agent
 from harness.runtime.openhands_runtime import ensure_container_removed
@@ -52,13 +53,15 @@ def dump(path, value):
     Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
-def load_task(config_path, output):
+def load_task(config_path, output, expected_sha256=None):
     config_path, output = Path(config_path).resolve(), Path(output).resolve()
     if output.exists():
         raise FileExistsError('Refusing an existing run directory')
     if output.is_relative_to(ROOT / 'data'):
         raise ValueError('Run output must be outside immutable datasets')
     raw = config_path.read_bytes()
+    if expected_sha256 is not None and sha(raw) != expected_sha256:
+        raise ValueError('Task config differs from the coordinator policy binding')
     cfg = json.loads(raw)
     if not isinstance(cfg, dict) or any(key not in cfg for key in REQUIRED):
         raise ValueError('Incomplete task-run configuration')
@@ -81,6 +84,13 @@ def load_task(config_path, output):
     if type(cfg.get('temperature', 0)) not in (int, float) or cfg.get('temperature', 0) != 0:
         raise ValueError('This experiment explicitly fixes temperature to zero')
     cfg['temperature'] = 0
+    if 'execution_policy_version' in cfg or 'resource_budget' in cfg:
+        if cfg.get('execution_policy_version') != 'execution-budget-v1' or cfg.get('model_transport') != 'host-relay-v1':
+            raise ValueError('Resource budget requires the versioned host relay policy')
+        validate_budget(cfg.get('resource_budget'))
+        if (cfg['max_output_tokens'] != cfg['resource_budget']['max_output_tokens']
+                or cfg['max_iterations'] > 60 or cfg['agent_timeout_seconds'] > 300):
+            raise ValueError('Agent limits exceed the bound resource policy')
     if cfg.get('model_transport') is not None:
         if cfg['model_transport'] != 'host-relay-v1':
             raise ValueError('Unknown model transport')
@@ -360,14 +370,32 @@ def create_conversation(agent, workspace, session, cfg, on_event, report):
     return conversation
 
 
-def execute(config_path, output, model_alias='flash'):
-    cfg, row, manifest, sources = load_task(config_path, output)
+def agent_condition(report):
+    """Cross-case strategy identity. Dataset/base-image evidence remains in run.json."""
+    cfg = report.get('config', {})
+    recipe = cfg.get('agent_build_recipe', {})
+    common_recipe = {k: v for k, v in recipe.items() if k not in ('official_image', 'sha256', 'build_args')}
+    if 'build_args' in recipe:
+        common_recipe['build_args'] = {k: v for k, v in recipe['build_args'].items() if k != 'TASK_IMAGE'}
+    shared_sources = {k: v for k, v in report.get('source_sha256', {}).items()
+                      if k.startswith(('harness/', 'docker/', 'requirements-')) or k == 'config/openhands.json'}
+    task_specific = {'instance_id', 'official_image', 'agent_image_tag', 'agent_image_id', 'agent_build_recipe'}
+    return {'config': {k: v for k, v in cfg.items() if k not in task_specific},
+            'image_recipe_strategy': common_recipe, 'implementation': shared_sources,
+            **{k: report.get(k) for k in ('runner_version', 'model', 'base_url', 'temperature',
+                                          'request_retries', 'task_prompt_version', 'tools')}}
+
+
+def execute(config_path, output, model_alias='flash', expected_sha256=None):
+    cfg, row, manifest, sources = load_task(config_path, output, expected_sha256)
     config_path, output = Path(config_path).resolve(), Path(output).resolve()
     oh_path = ROOT / 'config/openhands.json'
     oh_raw = oh_path.read_bytes()
     oh = json.loads(oh_raw)
     sources[str(oh_path)] = sha(oh_raw)
     model = select_model(oh, model_alias)
+    if 'resource_budget' in cfg:
+        validate_budget(cfg['resource_budget'], model)
     session = uuid.uuid4()
     output.mkdir(parents=True)
     run_id = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%dT%H%M%S') + '-' + session.hex[:8]
@@ -384,6 +412,8 @@ def execute(config_path, output, model_alias='flash'):
                  (config_path, 'config/task.json'),
                  (ROOT / 'requirements-openhands.lock.txt', 'requirements-openhands.lock.txt'),
                  (ROOT / 'docker/swebench-agent/Dockerfile', 'docker/swebench-agent/Dockerfile')]
+    if 'resource_budget' in cfg:
+        snapshots.append((ROOT / 'harness/runtime/usage.py', 'harness/runtime/usage.py'))
     if cfg.get('agent_build_recipe'):
         snapshots.extend([(config_path.with_name('images.json'), 'config/images.json'),
                           (ROOT / 'harness/runtime/prepare_images.py', 'harness/runtime/prepare_images.py')])
@@ -406,6 +436,9 @@ def execute(config_path, output, model_alias='flash'):
     report['task_prompt_version'] = 'coding-gold-budget-prompt-v2' if cfg.get('model_transport') else 'coding-gold-task-prompt-v1'
     report['task_prompt_sha256'] = sha(prompt.encode('utf-8'))
     (output / 'issue.md').write_text(prompt, encoding='utf-8')
+    report['tools'] = ['terminal', 'file_editor']
+    report['condition'] = agent_condition(report)
+    report['condition_sha256'] = fingerprint(report['condition'])
     counts, recorded = Counter(), []
     stream = (output / 'events.jsonl').open('w', encoding='utf-8')
     secret_values, container_id, relay = [], None, None
@@ -414,6 +447,15 @@ def execute(config_path, output, model_alias='flash'):
     started_mono, last_event_mono = None, time.monotonic()
     old_key = os.environ.get('OH_SESSION_API_KEYS_0')
     previous_term = None
+
+    phase, phase_start = 'startup', time.monotonic()
+    report['phase_elapsed_seconds'] = {}
+
+    def enter_phase(name):
+        nonlocal phase, phase_start
+        current = time.monotonic()
+        report['phase_elapsed_seconds'][phase] = round(current - phase_start, 4)
+        phase, phase_start = name, current
 
     def checkpoint(stage):
         value = {'run_id': run_id, 'instance_id': row['instance_id'], 'stage': stage,
@@ -483,7 +525,7 @@ def execute(config_path, output, model_alias='flash'):
             relay = ModelRelay(oh['base_url'], key, model, output,
                                proxy_url=cfg.get('model_proxy_url'),
                                request_budget_seconds=cfg['request_total_timeout_seconds'],
-                               max_attempts=cfg['request_max_attempts'])
+                               max_attempts=cfg['request_max_attempts'], resource_budget=cfg.get('resource_budget'))
             relay.__enter__()
             relay_started = True
             llm_key, llm_base_url = relay.token, relay.base_url
@@ -508,6 +550,7 @@ def execute(config_path, output, model_alias='flash'):
                 detach_logs=False, health_check_timeout=60 if relay_started else 300) as workspace:
             container_id = workspace._container_id
             report['container_id'] = container_id
+            enter_phase('preflight')
             checkpoint('container_ready')
             info = workspace.get_server_info()
             report['server_info'] = {k: info.get(k) for k in ('version','sdk_version','tools_version','workspace_version',
@@ -549,6 +592,7 @@ def execute(config_path, output, model_alias='flash'):
                                             output, secret_values, report)
                 previous = signal.signal(signal.SIGALRM, timeout_handler)
                 started_mono = last_event_mono = time.monotonic()
+                enter_phase('agent')
                 phase_active = True
                 report['agent_started_at'] = now()
                 checkpoint('agent_running')
@@ -559,6 +603,9 @@ def execute(config_path, output, model_alias='flash'):
                     phase_active = False
                     report.setdefault('agent_elapsed_seconds', round(time.monotonic() - started_mono, 4))
                     signal.alarm(0); signal.signal(signal.SIGALRM, previous)
+                if relay_started and relay.ledger is not None and relay.ledger.exhausted_reason:
+                    raise RuntimeError('Run resource budget exhausted')
+                enter_phase('patch_export')
                 patch_result = workspace.execute_command(f'cd /testbed && git add -N . && git diff --binary {base}', timeout=90)
                 if patch_result.exit_code:
                     raise RuntimeError('Could not export Agent patch')
@@ -570,6 +617,7 @@ def execute(config_path, output, model_alias='flash'):
                     'openhands-1.64.1-' + model_alias + '-gold-v1', patch)) + '\n', encoding='utf-8')
                 report.update(patch_sha256=sha(patch.encode()), patch_bytes=len(patch.encode()), status='patch_exported')
             finally:
+                enter_phase('archive_and_cleanup')
                 finish_conversation(conversation, container_id, recorded, output, secret_values, report)
     except Exception as exc:
         report['status'] = 'failed'
@@ -579,6 +627,12 @@ def execute(config_path, output, model_alias='flash'):
             try:
                 relay.__exit__(None, None, None)
                 report['model_transport']['summary'] = relay.summary()
+                if relay.ledger is not None:
+                    report['usage_summary_file'] = 'usage-summary.json'
+                    report['usage_summary_sha256'] = sha((output / 'usage-summary.json').read_bytes())
+                    if relay.ledger.exhausted_reason:
+                        report.update(status='failed', partial_patch=False, termination_reason='budget_exhausted',
+                                      budget_exhausted_reason=relay.ledger.exhausted_reason)
             except Exception as exc:
                 report['status'] = 'failed'
                 report['relay_shutdown_error'] = type(exc).__name__
@@ -596,6 +650,7 @@ def execute(config_path, output, model_alias='flash'):
         if previous_term is not None:
             signal.signal(signal.SIGTERM, previous_term)
         report['event_counts'] = dict(counts)
+        enter_phase('finalized')
         report['finished_at'] = now()
         report['trace_integrity'] = analyze_trace(recorded, dict(counts))['integrity']
         changed = [p for p, wanted in sources.items() if not Path(p).is_file() or sha(Path(p).read_bytes()) != wanted]
@@ -617,10 +672,11 @@ def execution_deadline_reason(started, last_event, current, cfg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True, type=Path)
+    parser.add_argument('--config-sha256', help='Task config hash supplied by the bounded batch coordinator')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--model', choices=('flash', 'pro'), default='flash')
     args = parser.parse_args()
-    report = execute(args.config, args.output, args.model)
+    report = execute(args.config, args.output, args.model, args.config_sha256)
     print(json.dumps({'output': str(args.output), 'run_id': report['run_id'], 'instance_id': report['instance_id'],
                       'status': report['status'], 'partial_patch': report['partial_patch'],
                       'event_counts': report['event_counts']}, ensure_ascii=False))

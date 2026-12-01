@@ -1,0 +1,146 @@
+"""Read Agent runs, batch run maps and Judge artifacts. Prints a JSON cost report."""
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+
+from harness.grading.hard_grade import load_hard_grade
+from harness.runtime.run_gold_task import agent_condition
+from harness.runtime.usage import METRICS, aggregate_usage, fingerprint, normalize_usage
+
+
+def _read(path):
+    return json.loads(path.read_bytes())
+
+
+def _agent_usage(folder, run):
+    if run.get('usage_summary_file') is None:
+        count = (run.get('model_transport') or {}).get('summary', {}).get('attempts')
+        return {'attempts': count, 'unknown_usage_attempts': count, 'known_subtotals': {},
+                'totals': {k: 0 if count == 0 else None for k in METRICS}, 'retry_attempts': None}
+    if run['usage_summary_file'] != 'usage-summary.json':
+        raise ValueError('Unexpected run usage summary reference')
+    raw = (folder / 'usage-summary.json').read_bytes()
+    if hashlib.sha256(raw).hexdigest() != run['usage_summary_sha256']:
+        raise ValueError('Usage summary differs from recorded run')
+    value = json.loads(raw)
+    if value.get('version') != 'usage-summary-v1':
+        raise ValueError('Unknown usage summary version')
+    return value
+
+
+def _row(folder, run, condition, reused, status, summary, phases=None):
+    hard = load_hard_grade(folder, run)
+    return {'source_run': str(folder), 'run_id': run['run_id'], 'instance_id': run['instance_id'],
+            'condition': condition, 'reused': reused, 'status': status, 'usage': summary,
+            'hard_status': hard['status'], 'resolved': hard['status'] == 'resolved' and hard['resolved'] is True,
+            'phase_elapsed_seconds': phases or {}}
+
+
+def _judge_row(folder):
+    manifest = _read(folder / 'manifest.json')
+    source = Path(manifest['source_run_dir']).resolve()
+    run = _read(source / 'run.json')
+    if any(run[k] != manifest['identity'][k] for k in ('run_id', 'instance_id')):
+        raise ValueError('Judge source run identity mismatch')
+    condition = {k: manifest.get(k) for k in ('judge_version', 'model_id', 'judge_config_sha256',
+                                               'prompt_version', 'prompt_sha256', 'policy_sha256')}
+    condition['agent_condition'] = fingerprint(agent_condition(run))
+    mode = manifest['mode']
+    if mode not in ('live', 'replay', 'prepare', 'cache_reused'):
+        raise ValueError('Unknown Judge execution mode')
+    reused = mode != 'live' or manifest.get('cache_reused') is True
+    response = folder / 'response.json'
+    receipt = _read(response) if response.is_file() else {}
+    # The legacy client returned only OpenAI token fields. New clients persist
+    # normalized provider metrics under usage_normalized.
+    normalized = receipt.get('usage_normalized')
+    if normalized is None:
+        normalized = normalize_usage(receipt.get('usage'))
+    failure = folder / 'failure.json'
+    attempted = not reused and (not failure.is_file() or _read(failure).get('stage') != 'prepare')
+    summary = dict(aggregate_usage([normalized] if attempted else []), attempts=int(attempted),
+                   retry_attempts=0, unknown_usage_attempts=int(attempted and normalized.get('total_tokens') is None))
+    row = _row(source, run, condition, reused, manifest['status'], summary, manifest.get('phase_elapsed_seconds'))
+    row.update(artifact=str(folder), mode=mode)
+    return row
+
+
+def _sum_complete(values):
+    return sum(values) if all(n is not None for n in values) else None
+
+
+def _groups(rows):
+    groups = {}
+    for row in rows:
+        groups.setdefault(fingerprint(row['condition']), []).append(row)
+    result = []
+    for key, members in sorted(groups.items()):
+        live = [r for r in members if not r['reused']]
+        passes = {r['instance_id'] for r in live if r['resolved']}
+        usages = [r['usage'] for r in live]
+        totals = {m: _sum_complete([u['totals'].get(m) for u in usages]) for m in METRICS}
+        known = {}
+        for metric in METRICS:
+            values = [u['known_subtotals'].get(metric) for u in usages]
+            known[metric] = sum(n for n in values if n is not None) if any(n is not None for n in values) else None
+        cost = totals['observed_cost_usd']
+        result.append({'condition_sha256': key, 'condition': members[0]['condition'],
+                       'runs': len(live), 'reused_references': len(members) - len(live),
+                       'distinct_resolved': len(passes), 'resolved_instances': sorted(passes),
+                       'attempts': _sum_complete([u['attempts'] for u in usages]),
+                       'retry_attempts': _sum_complete([u.get('retry_attempts') for u in usages]),
+                       'unknown_usage_attempts': _sum_complete([u['unknown_usage_attempts'] for u in usages]),
+                       'statuses': dict(Counter(r['status'] for r in live)), 'totals': totals,
+                       'known_subtotals': known, 'observed_cost_per_pass_usd': cost / len(passes)
+                       if passes and cost is not None else None,
+                       'records': [{k:v for k,v in r.items() if k != 'condition'} for r in members]})
+    return result
+
+
+def build_report(*, runs=(), experiments=(), judges=()):
+    selected = {(Path(folder).resolve(), False): {} for folder in runs}
+    for experiment in {Path(p).resolve() for p in experiments}:
+        mapping = _read(experiment / 'run-map.json')
+        states = _read(experiment / 'progress.json')['states']
+        if set(mapping) != set(states):
+            raise ValueError('Batch case state and run map disagree')
+        for instance, ref in mapping.items():
+            state = states[instance]
+            if ref is None:
+                if (experiment / 'runs' / instance).exists() or state.get('stage') == 'agent_running':
+                    raise ValueError('Unfinalized Agent run has unknown spend: ' + instance)
+                continue
+            folder = Path(ref).resolve()
+            if _read(folder / 'run.json')['instance_id'] != instance:
+                raise ValueError('Batch run map identity mismatch')
+            selected[folder, state.get('reused_historical_run') is True] = state
+    agent_rows = []
+    for (folder, reused), state in sorted(selected.items()):
+        run = _read(folder / 'run.json')
+        condition = agent_condition(run)
+        if run.get('condition_sha256', fingerprint(condition)) != fingerprint(condition):
+            raise ValueError('Agent condition differs from recorded fingerprint')
+        phases = {'runner':run.get('phase_elapsed_seconds', {}), 'batch':state.get('phase_elapsed_seconds', {})}
+        row = _row(folder, run, condition, reused, run['status'], _agent_usage(folder, run), phases)
+        row.update(termination_reason=run.get('termination_reason'), batch_error=state.get('error_type'))
+        agent_rows.append(row)
+    judge_rows = [_judge_row(folder) for folder in sorted({Path(p).resolve() for p in judges})]
+    return {'version':'cost-report-v1', 'agent':_groups(agent_rows), 'judge':_groups(judge_rows)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ('run', 'experiment', 'judge'):
+        parser.add_argument('--' + arg, action='append', type=Path, default=[], metavar='DIR')
+    args = parser.parse_args()
+    if not any((args.run, args.experiment, args.judge)):
+        parser.error('Provide at least one --run, --experiment or --judge artifact directory')
+    print(json.dumps(build_report(runs=args.run, experiments=args.experiment, judges=args.judge),
+                     ensure_ascii=False, indent=2, allow_nan=False))
+
+
+if __name__ == '__main__':
+    main()

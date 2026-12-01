@@ -15,12 +15,16 @@ from pathlib import Path
 import shutil
 import subprocess
 import signal
+import time
 from zoneinfo import ZoneInfo
 
 from harness.grading.hard_grade import load_hard_grade
 from harness.common.paths import ROOT
 from harness.datasets.prepare_gold import OUTPUT, read_candidates
 from harness.runtime import prepare_images
+from harness.runtime.usage import validate_budget
+
+DEFAULT_POLICY = ROOT / 'config/execution-budget-v1.json'
 
 
 def now():
@@ -89,11 +93,15 @@ def verify_agent_environment(binding):
             raise RuntimeError('Agent environment source changed during execution')
 
 
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False, indent=2) + '\n'
+
+
 def dump(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + '.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    temp.write_text(json_text(value), encoding='utf-8')
     temp.replace(path)
 
 
@@ -133,15 +141,19 @@ def load_execution_policy(path):
     value = json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError('Unexpected execution policy schema')
-    five_minutes = value.get('version') == 'gold30-execution-policy-v2'
+    bounded = value.get('version') == 'execution-budget-v1'
+    five_minutes = bounded or value.get('version') == 'gold30-execution-policy-v2'
     limits = {'model_request_max_attempts': 3, 'model_request_budget_seconds': 115,
               'agent_timeout_seconds': 300 if five_minutes else 600, 'idle_timeout_seconds': 300,
               'image_prepare_timeout_seconds': 600, 'evaluation_timeout_seconds': 600}
     fields = {*limits, 'version', 'proxy_url', 'first_instances'}
     if five_minutes:
         fields.add('apt_mirror')
+    if bounded:
+        fields.add('resource_budget')
+        validate_budget(value.get('resource_budget'))
     if (set(value) != fields
-            or value.get('version') not in ('gold30-execution-policy-v1', 'gold30-execution-policy-v2')):
+            or value.get('version') not in ('gold30-execution-policy-v1', 'gold30-execution-policy-v2', 'execution-budget-v1')):
         raise ValueError('Unexpected execution policy schema')
     if five_minutes and value['apt_mirror'] != 'https://mirrors.aliyun.com/ubuntu/':
         raise ValueError('Execution policy requires the verified Ubuntu mirror')
@@ -159,6 +171,8 @@ def load_execution_policy(path):
 
 
 def apply_execution_policy(cfg, policy):
+    if policy['version'] == 'execution-budget-v1':
+        cfg = dict(cfg, execution_policy_version=policy['version'], resource_budget=policy['resource_budget'])
     return dict(cfg, model_transport='host-relay-v1', model_proxy_url=policy['proxy_url'],
                 request_max_attempts=policy['model_request_max_attempts'],
                 request_total_timeout_seconds=policy['model_request_budget_seconds'],
@@ -322,7 +336,7 @@ def build(registry_path, output, model='flash', limit=None, cleanup=False, agent
     if seed_run_map is not None and execution_policy is None:
         raise ValueError('Historical reuse requires an explicit execution policy')
     if execution_policy is None:
-        return _build(registry_path, output, model, limit, agent_environment)
+        execution_policy = DEFAULT_POLICY
     with execution_lock(output):
         return _build(registry_path, output, model, limit, agent_environment,
                       execution_policy, seed_run_map)
@@ -359,6 +373,9 @@ def _build(registry_path, output, model='flash', limit=None, agent_environment=N
         for name in ('model_relay.py', 'failure_evidence.py', 'openhands_config.py',
                      'openhands_runtime.py'):
             source = ROOT / 'harness/runtime' / name
+            baseline['source_files_sha256'][str(source)] = digest(source)
+        if 'resource_budget' in policy:
+            source = ROOT / 'harness/runtime/usage.py'
             baseline['source_files_sha256'][str(source)] = digest(source)
         for name in ('harness/common/paths.py', 'harness/common/swebench_artifacts.py',
                      'harness/common/trace_evidence.py', 'harness/datasets/prepare_gold.py'):
@@ -421,7 +438,16 @@ def _build(registry_path, output, model='flash', limit=None, agent_environment=N
         if state.get('stage') == 'completed':
             continue
 
+        stage_start = None
+
         def stage(value):
+            nonlocal stage_start
+            current = time.monotonic()
+            if stage_start is not None:
+                times = state.setdefault('phase_elapsed_seconds', {})
+                previous = state['stage']
+                times[previous] = round(times.get(previous, 0) + current - stage_start, 4)
+            stage_start = current
             state.update(stage=value, updated_at=now())
             dump(case / 'state.json', state); publish()
             print(json.dumps({'instance_id': key, **state}, ensure_ascii=False), flush=True)
@@ -464,8 +490,11 @@ def _build(registry_path, output, model='flash', limit=None, agent_environment=N
                 verify_agent_environment(environment_binding)
                 stage('agent_running')
                 options = {} if agent_env is None else {'env': agent_env}
-                state['agent_exit_code'] = invoke([str(ROOT / '.venv-openhands/bin/python'), '-m', 'harness.runtime.run_gold_task',
-                    '--config', str(config_path), '--output', str(run_dir), '--model', model], case / 'agent.log',
+                args = [str(ROOT / '.venv-openhands/bin/python'), '-m', 'harness.runtime.run_gold_task',
+                        '--config', str(config_path), '--output', str(run_dir), '--model', model]
+                if 'resource_budget' in cfg:
+                    args += ['--config-sha256', hashlib.sha256(json_text(cfg).encode()).hexdigest()]
+                state['agent_exit_code'] = invoke(args, case / 'agent.log',
                     cfg['agent_timeout_seconds'] + 150 if policy else 2400,
                     **options)
                 verify_agent_environment(environment_binding)
@@ -479,13 +508,14 @@ def _build(registry_path, output, model='flash', limit=None, agent_environment=N
             if run.get('instance_id') != key:
                 raise ValueError('Run identity mismatch')
             state.update(run_id=run['run_id'], agent_status=run['status'],
+                         termination_reason=run.get('termination_reason'),
                          event_count=sum(run.get('event_counts', {}).values()), partial_patch=run.get('partial_patch',False))
             if run.get('container_id') and run.get('container_cleanup') != 'passed':
                 state['error_type'] = 'AgentContainerCleanupUnverified'
                 stage('needs_investigation')
                 break
             if run.get('termination_reason') in {
-                    'LLMServiceUnavailableError', 'LLMAuthenticationError', 'LLMRateLimitError'}:
+                    'budget_exhausted', 'LLMServiceUnavailableError', 'LLMAuthenticationError', 'LLMRateLimitError'}:
                 state['error_type'] = run['termination_reason']
                 stage('needs_investigation')
                 break
@@ -537,7 +567,8 @@ def main():
     parser.set_defaults(cleanup_images=False)
     parser.add_argument('--agent-environment', type=Path,
                         help='Pinned Docker-only JSON environment profile for the Agent subprocess')
-    parser.add_argument('--execution-policy', type=Path, help='Explicit bounded execution/retry policy')
+    parser.add_argument('--execution-policy', type=Path, default=DEFAULT_POLICY,
+                        help='Bounded execution/retry policy (default: execution-budget-v1)')
     parser.add_argument('--seed-run-map', type=Path, help='Explicit 30-case map reusing only valid official results')
     args=parser.parse_args()
     if args.cleanup_images:

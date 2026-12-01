@@ -41,6 +41,29 @@ class RunGoldTaskTests(unittest.TestCase):
         self.assertIsNotNone(importlib.util.find_spec('harness.runtime.run_gold_task'))
         self.api = importlib.import_module('harness.runtime.run_gold_task')
 
+    def test_bounded_runner_cannot_drop_transport_budget_or_raise_output_limit(self):
+        from harness import batch_run
+        policy, _ = batch_run.load_execution_policy(ROOT / 'config/execution-budget-v1.json')
+        cfg = batch_run.apply_execution_policy(config(), policy)
+        for change in ({'model_transport':None}, {'resource_budget':None}, {'max_output_tokens':8192},
+                       {'agent_timeout_seconds':301}, {'max_iterations':61}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as td:
+                path = Path(td) / 'config.json'
+                path.write_text(json.dumps(dict(cfg, **change)))
+                with self.assertRaises(ValueError):
+                    self.api.load_task(path, Path(td) / 'run')
+
+    def test_coordinator_bound_hash_rejects_config_with_removed_limits(self):
+        from harness import batch_run
+        policy, _ = batch_run.load_execution_policy(ROOT / 'config/execution-budget-v1.json')
+        legacy = config()
+        expected = self.api.sha(json.dumps(batch_run.apply_execution_policy(legacy, policy)).encode())
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'config.json'
+            path.write_text(json.dumps(legacy))
+            with self.assertRaisesRegex(ValueError, 'coordinator'):
+                self.api.load_task(path, Path(td) / 'run', expected_sha256=expected)
+
     def test_load_only_selected_immutable_four_field_input(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); path = root / 'cfg.json'; path.write_text(json.dumps(config()))

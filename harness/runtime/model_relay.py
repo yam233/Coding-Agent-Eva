@@ -22,6 +22,8 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
+from harness.runtime.usage import BudgetExhausted, BudgetLedger, estimate_request
+
 
 def _exception_metadata(error):
     """Only exception types and symbolic low-level codes may leave this function."""
@@ -62,7 +64,7 @@ class ModelRelay:
     RETRY_STATUSES = frozenset((429, 502, 503, 504))
 
     def __init__(self, upstream_base_url, api_key, model_id, output, proxy_url=None,
-                 request_budget_seconds=115, max_attempts=3):
+                 request_budget_seconds=115, max_attempts=3, resource_budget=None):
         parsed = urlsplit(upstream_base_url)
         production = upstream_base_url.rstrip('/') == 'https://opencode.ai/inference/go/openai/v1'
         local_test = parsed.scheme == 'http' and parsed.hostname in ('127.0.0.1', 'localhost', '::1')
@@ -85,6 +87,8 @@ class ModelRelay:
         self._api_key, self._model = api_key, model_id.removeprefix('openai/')
         self._output, self._proxy = Path(output), proxy_url
         self.budget, self.max_attempts = float(request_budget_seconds), max_attempts
+        self.ledger = (BudgetLedger(resource_budget, model=model_id, output=self._output)
+                       if resource_budget is not None else None)
         self.token = secrets.token_urlsafe(32)
         self.base_url = None
         self._lock = threading.Lock()
@@ -125,16 +129,35 @@ class ModelRelay:
         return status, json.dumps({'error': {'message': 'Model transport request failed; inspect local diagnostics',
                                            'diagnostic_id': diagnostic_id}}).encode()
 
+    def _budget_failure(self, diagnostic_id):
+        self._record('budget_exhausted', diagnostic_id=diagnostic_id, reason=self.ledger.exhausted_reason)
+        return 403, json.dumps({'error': {'code': 'budget_exhausted', 'diagnostic_id': diagnostic_id,
+                                          'message': 'Run resource budget exhausted'}}).encode()
+
     async def _forward(self, body, headers, diagnostic_id):
         import httpx
 
         retry_errors = (httpx.ConnectError, httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError)
         started = time.monotonic()
+        if self.ledger is not None:
+            try:
+                input_bound, output_cap = estimate_request(body, self.ledger.config['max_output_tokens'])
+            except (ValueError, RecursionError):
+                self._record('unsupported_budget_request', diagnostic_id=diagnostic_id)
+                return self._error(400, diagnostic_id)
         for attempt in range(1, self.max_attempts + 1):
             before, status, delay = time.monotonic(), None, 0.0
             failure_status = 502
             fields = {'diagnostic_id': diagnostic_id, 'attempt': attempt}
             retryable = False
+            attempt_id = f'{diagnostic_id}.{attempt}'
+            unsettled = False
+            if self.ledger is not None:
+                try:
+                    self.ledger.reserve(input_bound, output_cap, attempt_id, retry=attempt > 1)
+                except BudgetExhausted:
+                    return self._budget_failure(diagnostic_id)
+                unsettled = True
             try:
                 remaining = max(0.001, self.budget - (before - started))
                 timeout = httpx.Timeout(remaining, connect=min(10.0, remaining))
@@ -154,6 +177,16 @@ class ModelRelay:
                     self._record('attempt', **fields, upstream_status=status,
                                  elapsed_seconds=round(time.monotonic() - before, 4),
                                  response_bytes=len(data), retryable=retryable)
+                    if self.ledger is not None:
+                        try:
+                            parsed = json.loads(data)
+                        except (ValueError, UnicodeError, RecursionError):
+                            parsed = None
+                        usage = parsed.get('usage') if isinstance(parsed, dict) else None
+                        self.ledger.settle(attempt_id, usage, http_status=status)
+                        unsettled = False
+                        if self.ledger.exhausted_reason:
+                            return self._budget_failure(diagnostic_id)
                     if status == 200:
                         return 200, bytes(data)
                     if not retryable:
@@ -175,6 +208,9 @@ class ModelRelay:
                              elapsed_seconds=round(time.monotonic() - before, 4),
                              exception_chain=_exception_metadata(error), retryable=False)
                 return self._error(502, diagnostic_id)
+            finally:
+                if unsettled:
+                    self.ledger.settle(attempt_id, None, http_status=status)
             if not retryable or attempt == self.max_attempts:
                 return self._error(failure_status, diagnostic_id)
             wait = max(self.BACKOFF_SECONDS[attempt - 1], delay)
@@ -344,6 +380,8 @@ class ModelRelay:
                                keepalive_expiry=self.KEEPALIVE_SECONDS))
         self._output.mkdir(parents=True, exist_ok=True)
         self._log = (self._output / 'model-requests.jsonl').open('x', encoding='utf-8')
+        if self.ledger is not None:
+            (self._output / 'usage-attempts.jsonl').touch(exist_ok=False)
         self._loop = asyncio.new_event_loop()
         self._loop_thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._loop_thread.start()
@@ -395,3 +433,5 @@ class ModelRelay:
         with self._lock:
             self._log.close()
             self._log = None
+        if self.ledger is not None:
+            self.ledger.persist_summary()

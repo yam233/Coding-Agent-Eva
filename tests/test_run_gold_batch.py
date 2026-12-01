@@ -200,6 +200,9 @@ class GoldBatchStopTests(unittest.TestCase):
         kwargs.setdefault('limit', 2)
         kwargs.setdefault('cleanup', False)
         with redirect_stdout(self.stdout):
+            if 'execution_policy' not in kwargs and not kwargs['cleanup']:
+                del kwargs['cleanup']
+                return self.api._build(self.registry, self.output, **kwargs)
             return self.api.build(self.registry, self.output, **kwargs)
 
     def assert_stopped_at_first(self, result):
@@ -399,7 +402,7 @@ class GoldBatchStopTests(unittest.TestCase):
         self.assertEqual(Path(agents[0][agents[0].index('--output') + 1]).name, self.keys[1])
 
     def test_model_service_failures_stop_batch_and_preserve_paid_run(self):
-        for reason in ('LLMServiceUnavailableError', 'LLMAuthenticationError', 'LLMRateLimitError'):
+        for reason in ('budget_exhausted', 'LLMServiceUnavailableError', 'LLMAuthenticationError', 'LLMRateLimitError'):
             with self.subTest(reason=reason):
                 self.write_run(status='failed', termination_reason=reason)
                 path = self.output / 'runs' / self.keys[0] / 'run.json'
