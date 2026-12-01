@@ -1,5 +1,5 @@
 import copy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import importlib
 import importlib.util
@@ -40,33 +40,54 @@ class GoldBatchTests(unittest.TestCase):
             (root/'run.json').write_text(json.dumps({'status':'patch_exported'}))
             self.assertTrue(self.api.has_recorded_run(root))
 
-    def test_cleanup_targets_only_verified_new_cache_ids(self):
-        before = {'old', 'shared-before'}
-        after = [{'ID':'old','Reclaimable':True},{'ID':'new','Reclaimable':True},
-                 {'ID':'busy','Reclaimable':False}]
-        self.assertEqual(self.api.new_cache_ids(before, after), ['new'])
-
-    def test_cli_keeps_images_unless_cleanup_is_explicit(self):
-        for flags, expected in [([], False), (['--keep-images'], False), (['--cleanup-images'], True)]:
+    def test_cli_keeps_images_by_default_and_with_keep_flag(self):
+        for flags in ([], ['--keep-images']):
             with self.subTest(flags=flags), patch.object(sys, 'argv',
                     ['batch_run', '--registry', 'registry.json', '--output', 'output', *flags]), \
                     patch.object(self.api, 'build', return_value={'recorded_runs': 0, 'planned': 30, 'states': {}}) as build, \
                     redirect_stdout(io.StringIO()):
                 self.assertEqual(self.api.main(), 0)
-                self.assertIs(build.call_args.args[4], expected)
+                self.assertIs(build.call_args.args[4], False)
 
-    def test_bounded_cleanup_rejects_failed_owned_cache_pruning(self):
-        record = {'tag_ref': 'example/task:latest', 'pinned_ref': 'example/task@sha256:' + 'a' * 64,
-                  'amd64_manifest': {'digest': 'sha256:' + 'a' * 64}}
+    def test_cli_rejects_explicit_cleanup_before_calling_build(self):
+        error = io.StringIO()
+        with patch.object(sys, 'argv', [
+                'batch_run', '--registry', 'registry.json', '--output', 'output', '--cleanup-images']), \
+                patch.object(self.api, 'build', return_value={'recorded_runs': 0, 'states': {}}) as build, \
+                redirect_stdout(io.StringIO()), redirect_stderr(error):
+            with self.assertRaises(SystemExit) as caught:
+                self.api.main()
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn('image retention', error.getvalue())
+        build.assert_not_called()
+
+    def test_legacy_preparation_reuses_only_the_same_verified_recipe(self):
+        from test_prepare_images import registry_fixture
         with tempfile.TemporaryDirectory() as td:
-            folder = Path(td)
-            (folder / 'images.json').write_text(json.dumps({'created_cache_ids': ['owned-cache']}))
-            def command(args, *_):
-                return 1 if args[:3] == ['docker', 'buildx', 'prune'] else 0
-            with patch('harness.batch_run.bounded_command', side_effect=command):
-                with self.assertRaises(RuntimeError):
-                    self.api.cleanup_images(record, {'agent_image_tag': 'agent:task'}, folder, 60)
-            self.assertEqual(json.loads((folder / 'cleanup.json').read_text())['status'], 'unverified')
+            root = Path(td)
+            _, row = registry_fixture(root)
+            cfg = self.api.task_config(row)
+            digest = row['amd64_manifest']['digest']
+            official = {'Id': digest, 'Architecture': 'amd64', 'Os': 'linux',
+                        'Descriptor': {'digest': digest}, 'RootFS': {'Layers': []}}
+            agent_id = 'sha256:' + 'e' * 64
+            recipe = cfg.get('agent_build_recipe', {'sha256': 'expected-recipe'})
+            agent = dict(official, Id=agent_id, Config={'Labels': {
+                'org.coding-agent-eval.build-recipe-sha256': recipe['sha256'],
+                'org.coding-agent-eval.apt-mirror': ''}})
+            with patch.object(self.api, 'inspect_image', side_effect=[official, agent]), \
+                    patch.object(self.api, 'command') as command:
+                self.api.prepare_image(row, cfg, root)
+            command.assert_not_called()
+            saved = json.loads((root / 'images.json').read_text())
+            self.assertEqual(saved.get('build_recipe'), recipe)
+            self.assertEqual(saved['agent']['Id'], agent_id)
+            wrong = dict(agent, Config={'Labels': {}})
+            with patch.object(self.api, 'inspect_image', side_effect=[official, wrong]), \
+                    patch.object(self.api, 'command') as command:
+                with self.assertRaisesRegex(ValueError, 'recipe'):
+                    self.api.prepare_image(row, cfg, root)
+            command.assert_not_called()
 
     def test_registry_must_cover_exact_candidate_and_pin_raw_manifests(self):
         rows, _ = read_candidates()
@@ -167,18 +188,37 @@ class GoldBatchStopTests(unittest.TestCase):
         path.write_text(json.dumps(value))
         return path
 
+    def test_api_rejects_cleanup_before_output_image_or_container_work(self):
+        for policy in (None, self.bounded_policy()):
+            with self.subTest(policy=policy), \
+                    patch.object(self.api, 'load_registry', return_value=[]) as registry, \
+                    patch.object(self.api, 'prepare_image') as prepare, \
+                    patch.object(self.api.subprocess, 'run') as docker:
+                with self.assertRaisesRegex(ValueError, 'image retention'):
+                    self.build(cleanup=True, execution_policy=policy)
+                registry.assert_not_called()
+                prepare.assert_not_called()
+                docker.assert_not_called()
+                self.assertFalse(self.output.exists())
+                self.assertEqual(self.commands, [])
+
     def test_default_api_retains_images_after_verifying_container_cleanup(self):
-        with patch.object(self.api, 'cleanup_images') as cleanup, \
-                patch.object(self.api, 'load_hard_grade', return_value={'status': 'resolved', 'resolved': True}), \
-                redirect_stdout(self.stdout):
-            result = self.api.build(self.registry, self.output, limit=1)
+        with patch.object(self.api, 'load_hard_grade', return_value={'status': 'resolved', 'resolved': True}):
+            result = self.build(limit=1)
         self.assertEqual(result['states'][self.keys[0]]['stage'], 'completed')
         self.assertEqual(result['states'][self.keys[0]]['grader_container_cleanup'], 'passed')
-        cleanup.assert_not_called()
+        self.assertEqual([args[2] for args in self.commands],
+                         ['harness.runtime.run_gold_task', 'harness.grading.grade_swebench'])
         baseline = json.loads((self.output / 'experiment.json').read_text())
         self.assertEqual(baseline['image_retention'], 'keep')
-        with self.assertRaisesRegex(ValueError, 'baseline changed'):
-            self.api.build(self.registry, self.output, limit=1, cleanup=True)
+
+    def test_default_api_retains_images_when_container_cleanup_is_unverified(self):
+        self.container_names = f'sweb.eval.{self.keys[0]}.run-0\n'
+        result = self.build(limit=1)
+        self.assert_stopped_at_first(result)
+        self.assertEqual(result['states'][self.keys[0]]['grader_container_cleanup'], 'unverified')
+        self.assertEqual([args[2] for args in self.commands],
+                         ['harness.runtime.run_gold_task', 'harness.grading.grade_swebench'])
 
     def test_five_minute_policy_forwards_mirror_and_stops_after_timeout(self):
         path = self.bounded_policy()
@@ -190,6 +230,10 @@ class GoldBatchStopTests(unittest.TestCase):
             self.commands.append(args)
             if args[2] == 'harness.runtime.prepare_images':
                 self.assertEqual(args[args.index('--apt-mirror') + 1], value['apt_mirror'])
+                config_path = Path(args[args.index('--task-config') + 1])
+                task_config = json.loads(config_path.read_text())
+                self.assertEqual(task_config['agent_build_recipe']['build_args']['APT_MIRROR'], value['apt_mirror'])
+                self.assertTrue(task_config['agent_image_tag'].endswith(task_config['agent_build_recipe']['sha256']))
             elif args[2] == 'harness.runtime.run_gold_task':
                 config = json.loads(Path(args[args.index('--config') + 1]).read_text())
                 self.assertEqual(config['agent_timeout_seconds'], 300)
@@ -354,12 +398,11 @@ class GoldBatchStopTests(unittest.TestCase):
                   'DOCKER_HOST': 'unix:///parent.sock', 'PATH': '/usr/bin:/bin'}
         boundaries = []
         with patch.dict(os.environ, parent, clear=True), \
-                patch.object(self.api, 'prepare_image', side_effect=lambda *args: boundaries.append(dict(os.environ))), \
-                patch.object(self.api, 'cleanup_images', side_effect=lambda *args: boundaries.append(dict(os.environ))):
-            result = self.build(agent_environment=profile, cleanup=True)
+                patch.object(self.api, 'prepare_image', side_effect=lambda *args: boundaries.append(dict(os.environ))):
+            result = self.build(agent_environment=profile)
             self.assertEqual(dict(os.environ), parent)
         self.assertEqual(result['states'][self.keys[1]]['stage'], 'completed')
-        self.assertEqual(boundaries, [parent] * 4)
+        self.assertEqual(boundaries, [parent] * 2)
         for args, env in zip(self.commands, self.command_environments):
             if args[2] == 'harness.runtime.run_gold_task':
                 self.assertEqual(env['DOCKER_CONFIG'], str(config.parent))

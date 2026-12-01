@@ -15,12 +15,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import signal
-import time
 from zoneinfo import ZoneInfo
 
 from harness.grading.hard_grade import load_hard_grade
 from harness.common.paths import ROOT
 from harness.datasets.prepare_gold import OUTPUT, read_candidates
+from harness.runtime import prepare_images
 
 
 def now():
@@ -117,12 +117,12 @@ def load_registry(path):
     return [index[row['instance_id']] for row in rows]
 
 
-def task_config(record):
-    provenance = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())
+def task_config(record, *, apt_mirror=None, image_proxy=None):
+    recipe = prepare_images.agent_recipe(record, apt_mirror, prepare_images.Budget(60), proxy_url=image_proxy)
     return {'derived_dataset': 'data/processed/gold-candidate-v1', 'instance_id': record['instance_id'],
-            'platform': 'linux/amd64', 'official_image': record['pinned_ref'],
-            'agent_image_tag': 'coding-agent-eval/gold30-' + record['instance_id'].replace('__', '-') + ':v1',
-            'agent_binary_sha256': provenance['binary_sha256'], 'temperature': 0,
+            'platform': recipe['platform'], 'official_image': record['pinned_ref'],
+            'agent_image_tag': prepare_images.agent_image_tag(record, recipe), 'agent_build_recipe': recipe,
+            'agent_binary_sha256': recipe['binary_sha256'], 'temperature': 0,
             'max_iterations': 60, 'max_output_tokens': 4096, 'request_timeout_seconds': 120,
             'agent_timeout_seconds': 1200, 'evaluation_timeout_seconds': 1800, 'swebench_version': '4.1.0'}
 
@@ -234,18 +234,8 @@ def has_recorded_run(folder):
     return (Path(folder) / 'run.json').is_file()
 
 
-def new_cache_ids(before, after):
-    return sorted(r['ID'] for r in after if r['ID'] not in before and r.get('Reclaimable') is True)
-
-
-def cache_records():
-    text = subprocess.check_output(['docker', 'buildx', 'du', '--format', 'json'], text=True, timeout=60)
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
-
-
 def inspect_image(ref):
-    p = subprocess.run(['docker', 'image', 'inspect', ref], capture_output=True, text=True, timeout=60)
-    return json.loads(p.stdout)[0] if p.returncode == 0 else None
+    return prepare_images.inspect_image(ref, prepare_images.Budget(60))
 
 
 def verify_grader_cleanup(run):
@@ -295,89 +285,49 @@ def bounded_command(args, log, timeout, env=None):
 
 
 def prepare_image(record, cfg, case):
+    budget = prepare_images.Budget(1800)
+    recipe = prepare_images.agent_recipe(record, None, budget)
+    if prepare_images.task_image_recipe(cfg) != recipe:
+        raise ValueError('Task config differs from the requested Agent image recipe')
     image_record = case / 'images.json'
-    old = json.loads(image_record.read_text()) if image_record.exists() else {}
-    if inspect_image(cfg['official_image']) is None:
-        code = command(['docker', 'pull', '--platform', 'linux/amd64', cfg['official_image']], case / 'pull.log', 1800)
+    agent_tag = cfg['agent_image_tag']
+    expected_id = (prepare_images.prepared_agent_id(json.loads(image_record.read_text()), cfg, recipe)
+                   if image_record.exists() else None)
+    official = inspect_image(cfg['official_image'])
+    if official is None:
+        code = command(['docker', 'pull', '--platform', cfg['platform'], cfg['official_image']], case / 'pull.log', 1800)
         if code:
             raise RuntimeError('Official image pull failed')
-    official = inspect_image(cfg['official_image'])
-    if official is None or official['Architecture'] != 'amd64':
-        raise ValueError('Expected pinned AMD64 official image')
-    agent = inspect_image(cfg['agent_image_tag'])
-    if agent is None:
-        before = {r['ID'] for r in cache_records()}
-        code = command(['docker', 'build', '--platform', 'linux/amd64', '--build-context',
-                        'agent=.cache/agent-binary-context', '--build-arg', 'TASK_IMAGE=' + cfg['official_image'],
-                        '--metadata-file', str(case / 'build-metadata.json'), '-t', cfg['agent_image_tag'],
-                        'docker/swebench-agent'], case / 'build.log', 1800)
-        after = cache_records()
-        old['created_cache_ids'] = sorted(set(old.get('created_cache_ids', [])) | set(new_cache_ids(before, after)))
-        dump(image_record, old)
-        if code:
-            raise RuntimeError('Agent image build failed')
-        agent = inspect_image(cfg['agent_image_tag'])
-    if agent is None or agent['RootFS']['Layers'][:len(official['RootFS']['Layers'])] != official['RootFS']['Layers']:
-        raise ValueError('Derived Agent image does not extend the pinned official image')
-    old.update(official=official, agent=agent, pinned_ref=record['pinned_ref'])
-    dump(image_record, old)
-
-
-def cleanup_images(record, cfg, case, deadline_seconds=None):
-    """Only exact task-specific refs and newly recorded build cache IDs are removed."""
-    alias = record['tag_ref'].rsplit(':', 1)[0] + ':harness-' + record['amd64_manifest']['digest'][7:23]
-    refs = [cfg['agent_image_tag'], alias, record['pinned_ref'], record['tag_ref']]
-    if 'tag_manifest' in record:
-        refs.append(record['tag_ref'].rsplit(':', 1)[0] + '@' + record['tag_manifest']['digest'])
-    outcomes = []
-    deadline = time.monotonic() + deadline_seconds if deadline_seconds else None
-    def remove(args):
-        if deadline is None:
-            return command(args, case / 'cleanup.log', 120)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes, 'status': 'deadline_exhausted'})
-            raise TimeoutError('Image cleanup deadline exhausted')
-        code = bounded_command(args, case / 'cleanup.log', min(15, remaining))
-        if code == 124:
-            dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes, 'status': 'command_timeout'})
-            raise TimeoutError('Image cleanup command timed out')
-        return code
-    for ref in dict.fromkeys(refs):
-        code = remove(['docker', 'image', 'rm', ref])
-        outcomes.append({'reference': ref, 'exit_code': code})
-        if deadline is not None and code:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError('Image cleanup verification deadline exhausted')
-            check = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', ref],
-                                   capture_output=True, text=True, timeout=min(5, remaining))
-            if check.returncode == 0 or 'No such image' not in check.stderr:
-                dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes, 'status': 'unverified'})
-                raise RuntimeError('Task image cleanup could not be confirmed')
-    image_path = case / 'images.json'
-    images = json.loads(image_path.read_text()) if image_path.exists() else {}
-    for cache_id in images.get('created_cache_ids', []):
-        code = remove(['docker', 'buildx', 'prune', '--force', '--filter', 'id=' + cache_id])
-        outcomes.append({'cache_id': cache_id, 'exit_code': code})
-        if deadline is not None and code:
-            dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes, 'status': 'unverified'})
-            raise RuntimeError('Task build cache cleanup failed')
-    dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes})
+        official = inspect_image(cfg['official_image'])
+    prepare_images.verify_official(record, official)
+    with prepare_images.agent_build_lock(recipe):
+        agent = inspect_image(agent_tag)
+        if agent is None and expected_id is None:
+            args = prepare_images.agent_build_command(recipe, agent_tag, case / 'build-metadata.json', budget)
+            if command(args, case / 'build.log', 1800):
+                raise RuntimeError('Agent image build failed')
+            agent = inspect_image(agent_tag)
+        prepare_images.verify_recipe_agent(record, agent, recipe, expected_id)
+    if expected_id is None:
+        dump(image_record, {'pinned_ref': record['pinned_ref'], 'official': prepare_images.image_summary(official),
+                            'agent': prepare_images.image_summary(agent), 'agent_image_tag': agent_tag,
+                            'build_recipe': recipe})
 
 
 def build(registry_path, output, model='flash', limit=None, cleanup=False, agent_environment=None,
           execution_policy=None, seed_run_map=None):
+    if cleanup:
+        raise ValueError('Image cleanup is incompatible with runtime image retention')
     if seed_run_map is not None and execution_policy is None:
         raise ValueError('Historical reuse requires an explicit execution policy')
     if execution_policy is None:
-        return _build(registry_path, output, model, limit, cleanup, agent_environment)
+        return _build(registry_path, output, model, limit, agent_environment)
     with execution_lock(output):
-        return _build(registry_path, output, model, limit, cleanup, agent_environment,
+        return _build(registry_path, output, model, limit, agent_environment,
                       execution_policy, seed_run_map)
 
 
-def _build(registry_path, output, model='flash', limit=None, cleanup=False, agent_environment=None,
+def _build(registry_path, output, model='flash', limit=None, agent_environment=None,
            execution_policy=None, seed_run_map=None):
     registry_path, output = Path(registry_path).resolve(), Path(output).resolve()
     if output.is_relative_to(ROOT / 'data'):
@@ -394,17 +344,18 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
     baseline = {'version': 'coding-gold30-execution-v1', 'registry_path': str(registry_path),
                 'registry_sha256': digest(registry_path), 'candidate_manifest_sha256': digest(OUTPUT / 'manifest.json'),
                 'model_alias': model, 'temperature': 0, 'num_instances': 30,
-                'image_retention': 'cleanup_after_task' if cleanup else 'keep',
+                'image_retention': 'keep',
                 'source_files_sha256': {str(ROOT / p): digest(ROOT / p) for p in (
                     'harness/batch_run.py', 'harness/runtime/run_gold_task.py', 'harness/grading/grade_swebench.py',
-                    'docker/swebench-agent/Dockerfile', 'config/openhands.json')},
+                    'docker/swebench-agent/Dockerfile', 'config/openhands.json',
+                    'harness/runtime/prepare_images.py', 'config/swebench-agent-binary.json')},
                 'official_grading_unchanged': True, 'judge_called': False}
     if policy:
         baseline.update(version='coding-gold30-execution-v2', execution_policy=policy_binding,
                         policy=policy, historical_reuse_sources=reuse_sources,
                         execution_order=[r['instance_id'] for r in records],
                         historical_budgets_may_differ=bool(reused))
-        for name in ('model_relay.py', 'failure_evidence.py', 'prepare_images.py', 'openhands_config.py',
+        for name in ('model_relay.py', 'failure_evidence.py', 'openhands_config.py',
                      'openhands_runtime.py'):
             source = ROOT / 'harness/runtime' / name
             baseline['source_files_sha256'][str(source)] = digest(source)
@@ -475,7 +426,9 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
             print(json.dumps({'instance_id': key, **state}, ensure_ascii=False), flush=True)
 
         try:
-            cfg = task_config(record); config_path = case / 'task-config.json'
+            config_path = case / 'task-config.json'
+            image_proxy = (policy['proxy_url'] or prepare_images.DEFAULT_IMAGE_PROXY) if policy else None
+            cfg = task_config(record, apt_mirror=policy.get('apt_mirror') if policy else None, image_proxy=image_proxy)
             if policy:
                 verify_sources(baseline['source_files_sha256'])
                 verify_sources({policy_binding['path']: policy_binding['sha256']})
@@ -495,9 +448,8 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
             if policy:
                 args = [str(ROOT / '.venv/bin/python'), '-m', 'harness.runtime.prepare_images',
                         '--registry', str(registry_path), '--instance-id', key, '--output', str(case),
-                        '--timeout', str(policy['image_prepare_timeout_seconds'])]
-                if policy['proxy_url']:
-                    args += ['--proxy-url', policy['proxy_url']]
+                        '--timeout', str(policy['image_prepare_timeout_seconds']),
+                        '--task-config', str(config_path), '--proxy-url', image_proxy]
                 if policy.get('apt_mirror'):
                     args += ['--apt-mirror', policy['apt_mirror']]
                 code = invoke(args, case / 'image-prepare.log', policy['image_prepare_timeout_seconds'] + 15)
@@ -560,13 +512,7 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
                 state['error_type'] = 'InvalidOfficialGrade'
                 stage('needs_investigation')
                 break
-            stage('cleaning' if policy and cleanup else 'completed')
-            if cleanup:
-                if policy:
-                    cleanup_images(record, cfg, case, deadline_seconds=60)
-                    stage('completed')
-                else:
-                    cleanup_images(record, cfg, case)
+            stage('completed')
         except Exception as exc:
             state.update(error_type=type(exc).__name__)
             stage('needs_investigation')
@@ -584,7 +530,7 @@ def main():
     parser.add_argument('--limit', type=int)
     retention = parser.add_mutually_exclusive_group()
     retention.add_argument('--cleanup-images', dest='cleanup_images', action='store_true',
-                           help='Explicitly remove task images and owned build cache after completion')
+                           help='Deprecated and rejected. Evaluation runs retain images and build cache.')
     retention.add_argument('--keep-images', dest='cleanup_images', action='store_false',
                            help='Keep task images and build cache (the default)')
     parser.set_defaults(cleanup_images=False)
@@ -593,6 +539,8 @@ def main():
     parser.add_argument('--execution-policy', type=Path, help='Explicit bounded execution/retry policy')
     parser.add_argument('--seed-run-map', type=Path, help='Explicit 30-case map reusing only valid official results')
     args=parser.parse_args()
+    if args.cleanup_images:
+        parser.error('--cleanup-images is incompatible with runtime image retention')
     result=build(args.registry,args.output,args.model,args.limit,args.cleanup_images,args.agent_environment,
                  args.execution_policy,args.seed_run_map)
     print(json.dumps({'recorded_runs':result['recorded_runs'],'planned':30},ensure_ascii=False))

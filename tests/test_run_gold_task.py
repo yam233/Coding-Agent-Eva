@@ -61,6 +61,58 @@ class RunGoldTaskTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.api.load_task(path, root / 'run')
 
+    def recipe_task(self, root):
+        from harness.batch_run import task_config
+        legacy = config()
+        cfg = task_config({'instance_id': legacy['instance_id'], 'pinned_ref': legacy['official_image']})
+        path = root / 'task-config.json'
+        path.write_text(json.dumps(cfg))
+        return path, cfg
+
+    def test_recipe_task_requires_matching_preparation_record_and_actual_image_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, config = self.recipe_task(root)
+            output = root / 'run'
+            with self.assertRaisesRegex(ValueError, 'preparation record'):
+                self.api.load_task(path, output)
+            image_id = 'sha256:' + 'e' * 64
+            prepared = root / 'images.json'
+            images = {'pinned_ref': config['official_image'], 'agent_image_tag': config['agent_image_tag'],
+                      'build_recipe': config['agent_build_recipe'], 'agent': {'Id': image_id}}
+            prepared.write_text(json.dumps(images))
+            cfg, _, _, sources = self.api.load_task(path, output)
+            self.assertEqual(cfg['agent_image_id'], image_id)
+            self.assertIn(str(prepared.resolve()), sources)
+            prepared.write_text(json.dumps(dict(images, build_recipe={'sha256': 'wrong'})))
+            with self.assertRaisesRegex(ValueError, 'preparation record'):
+                self.api.load_task(path, output)
+
+    def test_retagged_or_wrongly_labelled_image_is_rejected_before_credentials(self):
+        for swapped_id, wrong_label in [(True, False), (False, True)]:
+            with self.subTest(swapped_id=swapped_id), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                path, cfg = self.recipe_task(root)
+                image_id = 'sha256:' + 'e' * 64
+                (root / 'images.json').write_text(json.dumps({
+                    'pinned_ref': cfg['official_image'], 'agent_image_tag': cfg['agent_image_tag'],
+                    'build_recipe': cfg.get('agent_build_recipe'), 'agent': {'Id': image_id}}))
+                official = {'Id': 'sha256:' + 'f' * 64, 'Architecture': 'amd64', 'Os': 'linux',
+                            'RootFS': {'Layers': ['base-layer']},
+                            'Descriptor': {'digest': cfg['official_image'].rsplit('@', 1)[-1]}}
+                recipe = cfg.get('agent_build_recipe', {'sha256': 'expected'})
+                agent = dict(official, Id='sha256:' + 'd' * 64 if swapped_id else image_id,
+                             Config={'Labels': {
+                                 'org.coding-agent-eval.build-recipe-sha256': 'wrong' if wrong_label else recipe['sha256'],
+                                 'org.coding-agent-eval.apt-mirror': ''}})
+                with patch.object(self.api.subprocess, 'check_output', side_effect=[
+                        json.dumps([agent]), json.dumps([official])]), \
+                        patch.object(self.api, 'read_api_key', side_effect=AssertionError('Image must be verified first')) as credentials:
+                    result = self.api.execute(path, root / 'run')
+                self.assertEqual(result['status'], 'failed')
+                self.assertIn('Agent image', result['error']['message'])
+                credentials.assert_not_called()
+
     def test_output_cannot_overwrite_or_enter_datasets(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td); path=root/'cfg.json';path.write_text(json.dumps(config()))

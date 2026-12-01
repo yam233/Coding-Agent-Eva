@@ -24,6 +24,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from harness.runtime.openhands_config import ROOT, read_api_key, select_model
+from harness.runtime.prepare_images import prepared_agent_id, task_image_recipe, verify_recipe_agent
 from harness.runtime.openhands_runtime import ensure_container_removed
 from harness.datasets.prepare_gold import OUTPUT, read_candidates
 from harness.common.swebench_artifacts import agent_input, prediction, redact
@@ -98,6 +99,14 @@ def load_task(config_path, output):
     sources = {str(config_path): sha(raw), str(OUTPUT / 'manifest.json'): sha((OUTPUT / 'manifest.json').read_bytes())}
     for name, wanted in manifest['files_sha256'].items():
         sources[str(OUTPUT / name)] = wanted
+    recipe = task_image_recipe(cfg)
+    if recipe is not None:
+        prepared_path = config_path.with_name('images.json')
+        if not prepared_path.is_file():
+            raise ValueError('Agent image preparation record is required alongside the task config')
+        prepared = prepared_path.read_bytes()
+        cfg['agent_image_id'] = prepared_agent_id(json.loads(prepared), cfg, recipe)
+        sources[str(prepared_path)] = sha(prepared)
     return cfg, agent_input(matches[0]), manifest, sources
 
 
@@ -375,6 +384,9 @@ def execute(config_path, output, model_alias='flash'):
                  (config_path, 'config/task.json'),
                  (ROOT / 'requirements-openhands.lock.txt', 'requirements-openhands.lock.txt'),
                  (ROOT / 'docker/swebench-agent/Dockerfile', 'docker/swebench-agent/Dockerfile')]
+    if cfg.get('agent_build_recipe'):
+        snapshots.extend([(config_path.with_name('images.json'), 'config/images.json'),
+                          (ROOT / 'harness/runtime/prepare_images.py', 'harness/runtime/prepare_images.py')])
     if cfg.get('model_transport'):
         for name in ('model_relay.py', 'failure_evidence.py', 'openhands_config.py'):
             snapshots.append((ROOT / 'harness/runtime' / name, 'harness/runtime/' + name))
@@ -446,6 +458,20 @@ def execute(config_path, output, model_alias='flash'):
     try:
         previous_term = signal.signal(signal.SIGTERM, cancelled)
         checkpoint('starting')
+        image, official = inspect(cfg['agent_image_tag']), inspect(cfg['official_image'])
+        if image['Architecture'] != 'amd64' or official['Architecture'] != 'amd64':
+            raise RuntimeError('Official and Agent images must be amd64')
+        layers = official['RootFS']['Layers']
+        if image['RootFS']['Layers'][:len(layers)] != layers:
+            raise RuntimeError('Agent image is not based on the pinned official image')
+        if cfg.get('agent_build_recipe'):
+            if (official.get('Os') != 'linux'
+                    or official.get('Descriptor', {}).get('digest') != cfg['official_image'].rsplit('@', 1)[-1]):
+                raise ValueError('Official image does not match the prepared digest and platform')
+            verify_recipe_agent({'image_config': {'rootfs_diff_ids': layers}}, image,
+                                cfg['agent_build_recipe'], cfg['agent_image_id'])
+        report.update(agent_image_id=image['Id'], agent_image_created=image['Created'],
+                      official_base_image_id=official['Id'], litellm_local_model_cost_map=True)
         key = read_api_key(ROOT / oh['api_key_file'])
         secret_values.extend([key, secrets.token_urlsafe(32)])
         os.environ['OH_SESSION_API_KEYS_0'] = secret_values[1]
@@ -471,14 +497,6 @@ def execute(config_path, output, model_alias='flash'):
         report['sdk_version'] = version('openhands-sdk')
         if report['sdk_version'] != oh['sdk_version']:
             raise RuntimeError('SDK version differs from pinned configuration')
-        image, official = inspect(cfg['agent_image_tag']), inspect(cfg['official_image'])
-        if image['Architecture'] != 'amd64' or official['Architecture'] != 'amd64':
-            raise RuntimeError('Official and Agent images must be amd64')
-        layers = official['RootFS']['Layers']
-        if image['RootFS']['Layers'][:len(layers)] != layers:
-            raise RuntimeError('Agent image is not based on the pinned official image')
-        report.update(agent_image_id=image['Id'], agent_image_created=image['Created'],
-                      official_base_image_id=official['Id'], litellm_local_model_cost_map=True)
         from openhands.sdk import LLM, Agent, Tool
         from openhands.tools.file_editor import FileEditorTool
         from openhands.tools.terminal import TerminalTool

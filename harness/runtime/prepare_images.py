@@ -8,6 +8,7 @@ Run in the main thread on POSIX so the deadline also interrupts stalled I/O.
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
+import fcntl
 import hashlib
 from http.client import IncompleteRead
 import json
@@ -17,6 +18,7 @@ from pathlib import Path
 import re
 import selectors
 import signal
+import stat
 import subprocess
 import tarfile
 import threading
@@ -31,6 +33,13 @@ from harness.common.paths import ROOT
 CHUNK_BYTES = 16 * 1024 * 1024
 ARCHIVE_REPORT_GLOB = 'outputs/*/recovery-*/oci-{instance_id}-download*.json'
 APT_MIRROR = 'https://mirrors.aliyun.com/ubuntu/'
+DEFAULT_IMAGE_PROXY = 'http://127.0.0.1:7890'
+AGENT_PLATFORM = 'linux/amd64'
+AGENT_RECIPE_VERSION = 'agent-image-recipe-v2'
+PRIMARY_CONTEXT = Path('docker/swebench-agent')
+BINARY_CONTEXT = Path('.cache/agent-binary-context')
+BINARY_PATH = Path('usr/local/bin/openhands-agent-server')
+BINARY_MODE = 0o755
 RECIPE_LABEL = 'org.coding-agent-eval.build-recipe-sha256'
 MIRROR_LABEL = 'org.coding-agent-eval.apt-mirror'
 
@@ -159,32 +168,141 @@ def verify_official(record, image):
         raise ValueError('Docker official image differs from pinned descriptor or RootFS')
 
 
+def _image_id_valid(value):
+    return isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value) is not None
+
+
 def verify_agent(record, image):
     base = record['image_config']['rootfs_diff_ids']
+    layers = ((image or {}).get('RootFS') or {}).get('Layers')
     if (not image or image.get('Architecture') != 'amd64' or image.get('Os') != 'linux'
-            or image.get('RootFS', {}).get('Layers', [])[:len(base)] != base
+            or not _image_id_valid(image.get('Id'))
+            or not isinstance(layers, list) or layers[:len(base)] != base
             or any(item.lower().startswith(('http_proxy=', 'https_proxy=', 'all_proxy='))
-                   for item in image.get('Config', {}).get('Env', []))):
-        raise ValueError('Agent image base/architecture/proxy environment is invalid')
+                   for item in (image.get('Config') or {}).get('Env') or [])):
+        raise ValueError('Agent image ID/base/architecture/proxy environment is invalid')
 
 
 def image_summary(image):
     return {key: image[key] for key in ('Id', 'Architecture', 'Os', 'Created', 'Descriptor', 'RootFS') if key in image}
 
 
-def agent_recipe(record, apt_mirror, budget):
+def _recipe_hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _primary_context_hash(budget):
+    context = ROOT / PRIMARY_CONTEXT
+    if context.is_symlink() or not (context / 'Dockerfile').is_file():
+        raise ValueError('Agent build context must contain a regular Dockerfile')
+    entries = []
+    for path in sorted(context.rglob('*')):
+        budget.remaining()
+        name, mode = path.relative_to(context).as_posix(), path.lstat().st_mode
+        if stat.S_ISREG(mode):
+            entries.append((name, stat.S_IMODE(mode), digest(path, budget)))
+        elif stat.S_ISDIR(mode):
+            entries.append((name + '/', stat.S_IMODE(mode), None))
+        else:
+            raise ValueError('Agent build context contains a symlink or special file')
+    return _recipe_hash(entries)
+
+
+def _proxy_port(proxy_url):
+    parsed = urlsplit(proxy_url)
+    if (parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1') or parsed.username
+            or parsed.password or parsed.path or parsed.query or parsed.fragment or not parsed.port):
+        raise ValueError('Image preparation requires a credential-free local HTTP proxy with a port')
+    return parsed.port
+
+
+def agent_recipe(record, apt_mirror, budget, *, platform=AGENT_PLATFORM, proxy_url=None):
     if apt_mirror not in (None, APT_MIRROR):
         raise ValueError('Unsupported APT mirror')
-    binary = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())
-    fields = {'version': 'agent-image-recipe-v1', 'official_image': record['pinned_ref'],
-              'dockerfile_sha256': digest(ROOT / 'docker/swebench-agent/Dockerfile', budget),
-              'binary_sha256': binary['binary_sha256'], 'apt_mirror': apt_mirror or ''}
-    return dict(fields, sha256=hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest())
+    binary = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())['binary_sha256']
+    if not re.fullmatch(r'[0-9a-f]{64}', binary):
+        raise ValueError('Invalid pinned Agent binary SHA-256')
+    docker_proxy = f'http://host.docker.internal:{_proxy_port(proxy_url)}' if proxy_url else ''
+    proxies = {'HTTP_PROXY': docker_proxy, 'HTTPS_PROXY': docker_proxy,
+               'NO_PROXY': 'localhost,127.0.0.1,host.docker.internal' if docker_proxy else '',
+               'ALL_PROXY': '', 'FTP_PROXY': ''}
+    # Explicit values keep Docker client proxy defaults from becoming hidden build inputs.
+    build_args = {'TASK_IMAGE': record['pinned_ref'], 'APT_MIRROR': apt_mirror or '',
+                  **proxies, **{key.lower(): value for key, value in proxies.items()}}
+    fields = {'version': AGENT_RECIPE_VERSION, 'official_image': record['pinned_ref'], 'platform': platform,
+              'dockerfile_sha256': digest(ROOT / PRIMARY_CONTEXT / 'Dockerfile', budget),
+              'binary_sha256': binary, 'apt_mirror': apt_mirror or '',
+              'primary_context_sha256': _primary_context_hash(budget),
+              'agent_context_sha256': _recipe_hash([(BINARY_PATH.as_posix(), BINARY_MODE, 'sha256:' + binary)]),
+              'build_args': build_args}
+    return dict(fields, sha256=_recipe_hash(fields))
+
+
+def agent_image_tag(record, recipe):
+    return 'coding-agent-eval/gold30-' + record['instance_id'].lower().replace('__', '-') + ':recipe-' + recipe['sha256']
+
+
+def task_image_recipe(cfg):
+    recipe = cfg.get('agent_build_recipe')
+    if recipe is None and not cfg['agent_image_tag'].rsplit(':', 1)[-1].startswith('recipe-'):
+        return None
+    if (not isinstance(recipe, dict) or recipe.get('version') != AGENT_RECIPE_VERSION
+            or recipe.get('sha256') != _recipe_hash({k: v for k, v in recipe.items() if k != 'sha256'})
+            or recipe.get('official_image') != cfg['official_image'] or recipe.get('platform') != cfg['platform']
+            or recipe.get('binary_sha256') != cfg['agent_binary_sha256']
+            or cfg['agent_image_tag'] != agent_image_tag(cfg, recipe)):
+        raise ValueError('Task config has an invalid Agent image recipe')
+    return recipe
+
+
+def prepared_agent_id(images, cfg, recipe):
+    if (not isinstance(images, dict)
+            or images.get('pinned_ref') != cfg['official_image']
+            or images.get('agent_image_tag') != cfg['agent_image_tag']
+            or images.get('build_recipe') != recipe
+            or not isinstance(images.get('agent'), dict)
+            or not _image_id_valid(images['agent'].get('Id'))):
+        raise ValueError('Agent image preparation record does not match the task recipe or lacks a valid image ID')
+    return images['agent']['Id']
 
 
 def recipe_matches(image, recipe):
-    labels = image.get('Config', {}).get('Labels') or {}
+    labels = (image.get('Config') or {}).get('Labels') or {}
     return labels.get(RECIPE_LABEL) == recipe['sha256'] and labels.get(MIRROR_LABEL) == recipe['apt_mirror']
+
+
+def verify_recipe_agent(record, image, recipe, expected_id=None):
+    verify_agent(record, image)
+    if not recipe_matches(image, recipe):
+        raise ValueError('Agent image recipe/mirror labels differ from the immutable tag')
+    if expected_id and image['Id'] != expected_id:
+        raise ValueError('Agent image ID differs from the recorded preparation')
+
+
+@contextmanager
+def agent_build_lock(recipe):
+    locks = ROOT / '.cache/harness-images/locks'
+    locks.mkdir(parents=True, exist_ok=True)
+    with (locks / (recipe['sha256'] + '.lock')).open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('Another preparation owns this Agent image recipe') from None
+        yield
+
+
+def agent_build_command(recipe, tag, metadata, budget):
+    binary = ROOT / BINARY_CONTEXT / BINARY_PATH
+    if (not binary.is_file() or stat.S_IMODE(binary.stat().st_mode) != BINARY_MODE
+            or digest(binary, budget) != 'sha256:' + recipe['binary_sha256']):
+        raise ValueError('Local OpenHands binary differs from the pinned executable build input')
+    if _primary_context_hash(budget) != recipe['primary_context_sha256']:
+        raise ValueError('Agent build context changed after recipe calculation')
+    args = ['docker', 'build', '--progress=plain', '--platform', recipe['platform'],
+            '--build-context', f'agent={BINARY_CONTEXT}']
+    for name, value in dict(recipe['build_args'], HARNESS_RECIPE_SHA256=recipe['sha256']).items():
+        args.extend(('--build-arg', f'{name}={value}'))
+    return [*args, '--metadata-file', str(metadata), '-t', tag, str(PRIMARY_CONTEXT)]
 
 
 class AptFailureDetector:
@@ -549,17 +667,19 @@ def _cache_records(budget):
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
 
-def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890', timeout=600, *, apt_mirror=None):
+def prepare(registry_path, instance_id, output, proxy_url=DEFAULT_IMAGE_PROXY, timeout=600, *,
+            apt_mirror=None, task_config_path=None):
     budget = Budget(timeout)
+    _proxy_port(proxy_url)
     record, manifest, registry_sha = load_record(registry_path, instance_id)
-    recipe = agent_recipe(record, apt_mirror, budget)
-    parsed = urlsplit(proxy_url)
-    if (parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1') or parsed.username
-            or parsed.password or parsed.path or parsed.query or parsed.fragment):
-        raise ValueError('Image preparation requires a credential-free local HTTP proxy')
-    port = parsed.port
-    if port is None:
-        raise ValueError('Local proxy port is required')
+    recipe = agent_recipe(record, apt_mirror, budget, proxy_url=proxy_url)
+    agent_tag = agent_image_tag(record, recipe)
+    cfg = {'official_image': record['pinned_ref'], 'agent_image_tag': agent_tag}
+    if task_config_path is not None:
+        task = json.loads(Path(task_config_path).read_text())
+        if (task['instance_id'] != instance_id or task_image_recipe(task) != recipe
+                or task['agent_image_tag'] != agent_tag):
+            raise ValueError('Task config differs from the requested Agent image recipe')
     output = Path(output).resolve()
     if output.is_relative_to(ROOT / 'data'):
         raise ValueError('Image preparation cannot write inside datasets')
@@ -574,9 +694,7 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
              'proxy_url': proxy_url, 'network_errors': [], 'blobs': [], 'created_cache_ids': [],
              'build_recipe': recipe}
     images_path = output / 'images.json'
-    old = json.loads(images_path.read_text()) if images_path.exists() else {}
-    if old.get('pinned_ref', record['pinned_ref']) != record['pinned_ref']:
-        raise ValueError('Existing image record belongs to a different pin')
+    expected_id = prepared_agent_id(json.loads(images_path.read_text()), cfg, recipe) if images_path.exists() else None
     def stage(name):
         budget.progress['stage'] = audit['stage'] = name
         save(audit_path, audit)
@@ -605,45 +723,29 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
                     raise RuntimeError('Docker OCI import failed')
                 official = inspect_image(record['pinned_ref'], budget)
             verify_official(record, official)
-            stage('inspect_agent')
-            agent_tag = 'coding-agent-eval/gold30-' + instance_id.replace('__', '-') + ':v1'
-            agent = inspect_image(agent_tag, budget)
-            if agent is not None and not recipe_matches(agent, recipe):
-                audit['cached_agent_rejected'] = 'build_recipe_or_mirror_mismatch'
-                agent = None
-            if agent is None:
-                stage('build_agent')
-                binary = ROOT / '.cache/agent-binary-context/usr/local/bin/openhands-agent-server'
-                source = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())
-                if digest(binary, budget) != 'sha256:' + source['binary_sha256']:
-                    raise ValueError('Local OpenHands binary differs from pinned source')
-                before = {row['ID'] for row in _cache_records(budget)}
-                audit['build_cache_before_ids'] = sorted(before)
-                save(audit_path, audit)
-                docker_proxy = f'http://host.docker.internal:{port}'
-                result = run_build(['docker', 'build', '--progress=plain', '--platform', 'linux/amd64', '--build-context',
-                    'agent=.cache/agent-binary-context', '--build-arg', 'TASK_IMAGE=' + record['pinned_ref'],
-                    '--build-arg', 'APT_MIRROR=' + recipe['apt_mirror'],
-                    '--build-arg', 'HARNESS_RECIPE_SHA256=' + recipe['sha256'],
-                    '--build-arg', 'HTTP_PROXY=' + docker_proxy, '--build-arg', 'HTTPS_PROXY=' + docker_proxy,
-                    '--build-arg', 'NO_PROXY=localhost,127.0.0.1,host.docker.internal',
-                    '--metadata-file', str(output / 'image-build-metadata.json'), '-t', agent_tag,
-                    'docker/swebench-agent'], budget, output / 'image-build.log')
-                added = [row['ID'] for row in _cache_records(budget) if row['ID'] not in before and row.get('Reclaimable') is True]
-                audit['created_cache_ids'] = sorted(set(old.get('created_cache_ids', [])) | set(added))
-                save(images_path, dict(old, pinned_ref=record['pinned_ref'], created_cache_ids=audit['created_cache_ids']))
-                if result.returncode:
-                    raise RuntimeError('Agent image build failed')
+            with agent_build_lock(recipe):
+                stage('inspect_agent')
                 agent = inspect_image(agent_tag, budget)
-            verify_agent(record, agent)
-            if not recipe_matches(agent, recipe):
-                raise ValueError('Prepared Agent image lacks the expected recipe/mirror labels')
+                if agent is None and expected_id is None:
+                    stage('build_agent')
+                    args = agent_build_command(recipe, agent_tag, output / 'image-build-metadata.json', budget)
+                    before = {row['ID'] for row in _cache_records(budget)}
+                    audit['build_cache_before_ids'] = sorted(before)
+                    save(audit_path, audit)
+                    result = run_build(args, budget, output / 'image-build.log')
+                    added = [row['ID'] for row in _cache_records(budget)
+                             if row['ID'] not in before and row.get('Reclaimable') is True]
+                    audit['created_cache_ids'] = sorted(added)
+                    if result.returncode:
+                        raise RuntimeError('Agent image build failed')
+                    agent = inspect_image(agent_tag, budget)
+                verify_recipe_agent(record, agent, recipe, expected_id)
             budget.remaining()
-            images = {'pinned_ref': record['pinned_ref'], 'official': image_summary(official),
-                      'agent': image_summary(agent), 'agent_image_tag': agent_tag,
-                      'build_recipe': recipe,
-                      'created_cache_ids': sorted(set(old.get('created_cache_ids', [])) | set(audit['created_cache_ids']))}
-            save(images_path, images)
+            if expected_id is None:
+                images = {'pinned_ref': record['pinned_ref'], 'official': image_summary(official),
+                          'agent': image_summary(agent), 'agent_image_tag': agent_tag,
+                          'build_recipe': recipe, 'created_cache_ids': audit['created_cache_ids']}
+                save(images_path, images)
             audit.update(status='ready', official_image_id=official['Id'], agent_image_id=agent['Id'])
             stage('ready')
     except BaseException as exc:
@@ -670,13 +772,14 @@ def main():
     parser.add_argument('--registry', required=True, type=Path)
     parser.add_argument('--instance-id', required=True)
     parser.add_argument('--output', required=True, type=Path)
-    parser.add_argument('--proxy-url', default='http://127.0.0.1:7890')
+    parser.add_argument('--proxy-url', default=DEFAULT_IMAGE_PROXY)
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--apt-mirror', choices=[APT_MIRROR])
+    parser.add_argument('--task-config', type=Path)
     args = parser.parse_args()
     try:
         result = prepare(args.registry, args.instance_id, args.output, args.proxy_url, args.timeout,
-                         apt_mirror=args.apt_mirror)
+                         apt_mirror=args.apt_mirror, task_config_path=args.task_config)
     except (Exception, KeyboardInterrupt) as exc:
         print(json.dumps({'status': 'needs_investigation', 'error_type': type(exc).__name__}), flush=True)
         return 1
