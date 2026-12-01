@@ -1,7 +1,6 @@
 """Source-bound machine review of an existing run; official grading remains separate."""
 import argparse
 from contextlib import ExitStack
-from uuid import uuid4
 from datetime import datetime
 import hashlib
 import json
@@ -14,7 +13,9 @@ from zoneinfo import ZoneInfo
 from harness.grading.coding_rubric import load_rubric, score_review
 from harness.grading.hard_grade import _dataset_row, load_hard_grade
 from harness.grading.judge.judge_client import load_config, request_completion, visible_response
-from harness.grading.judge import cache, judge_prompt, policy
+from harness.grading.judge import attempts, cache, judge_prompt, policy
+from harness.runtime.run_gold_task import agent_condition
+from harness.runtime.usage import fingerprint, normalize_usage, strict_json
 from harness.common.paths import ROOT
 from harness.reporting import render_judge_report as _report
 from harness.grading.score_run import build as analyze_run, digest, dump, object_digest
@@ -22,7 +23,7 @@ from harness.common.swebench_artifacts import agent_input
 
 CONFIG_PATH = ROOT / 'config/judge-v1.json'
 CODE_FILES = ('harness/reporting.py', 'harness/grading/judge/judge_run.py', 'harness/grading/judge/judge_prompt.py', 'harness/grading/judge/judge_client.py',
-              'harness/grading/judge/cache.py', 'harness/grading/judge/policy.py', 'harness/runtime/usage.py',
+              'harness/grading/judge/attempts.py', 'harness/grading/judge/cache.py', 'harness/grading/judge/policy.py', 'harness/runtime/usage.py',
               'harness/runtime/terminal_policy.py', 'harness/grading/grade_swebench.py', 'harness/common/swebench_artifacts.py')
 
 
@@ -82,7 +83,7 @@ def _grade(run_dir, metadata):
 
 
 def _execute(run_dir, output, config_path, *, execute, response_path=None, grade_if_missing=False,
-             admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None):
+             admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None, _batch_cache=None):
     run_dir = Path(run_dir).resolve()
     output = _target(output, run_dir)
     config_path = Path(config_path).resolve()
@@ -123,6 +124,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
     stage = 'prepare'
     key, wire_hash, origin, attempt_id = None, None, None, None
     stack = ExitStack()
+    attempt = None
 
     def check_evidence():
         _check(sources)
@@ -132,10 +134,14 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
             raise ValueError('Official hard evidence changed during Judge analysis')
 
     def before_send():
-        nonlocal attempt_id, stage
+        nonlocal attempt, attempt_id, stage
         check_evidence()
         admission.consume(run_dir, config_path, key)
-        attempt_id = uuid4().hex
+        attempt = attempts.begin(cache_dir, identity=evidence['identity'], source=run_dir,
+                                 result=_result_location or output, condition=condition, purpose=purpose,
+                                 agent_condition_sha256=fingerprint(agent_condition(metadata)),
+                                 prompt_version=judge_prompt.PROMPT_VERSION, cache_key=key, wire_sha256=wire_hash)
+        attempt_id = attempt[1]['attempt_id']
         stage = 'model_request'
 
     try:
@@ -172,7 +178,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                 stage = 'response_import' if mode == 'replay' else 'cache_lookup'
                 entry_path = None
                 if response_bytes is not None:
-                    imported = json.loads(response_bytes)
+                    imported = strict_json(response_bytes)
                     response = imported if isinstance(imported, dict) and 'content' in imported else {
                         'content': json.dumps(imported, ensure_ascii=False),
                         'model': config['model_id'], 'usage': None}
@@ -185,12 +191,19 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                         mode, origin, response = 'cache_reused', entry['origin'], entry['response']
                     else:
                         stage = 'before_transport'
-                        response = request_completion(request['messages'], config, before_send=before_send)
+                        try:
+                            response = request_completion(request['messages'], config, before_send=before_send)
+                        except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
+                            if attempt is not None:
+                                receipt = getattr(exc, 'receipt', {})
+                                attempts.settle(attempt, receipt.get('usage_normalized', normalize_usage(None)))
+                            raise
                         if attempt_id is None:
                             raise RuntimeError('Missing paid transport admission')
                 stage = 'response_validation'
                 response = visible_response(response)
                 if mode == 'live':
+                    attempts.settle(attempt, response['usage_normalized'])
                     origin = {'mode': 'live', 'purpose': purpose, 'cache_key': key, 'attempt_id': attempt_id,
                               'source_run_dir': str(run_dir), 'result_dir': str(_result_location or output),
                               'input_sha256': request['input_sha256'], 'timestamp': now(), 'response_sha256': object_digest(response),
@@ -245,9 +258,12 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         check_evidence()
         if output.exists():
             raise FileExistsError('Output appeared during Judge analysis')
-        if status == 'scored_candidate' and mode == 'live':
-            cache.publish(entry_path, key, response, origin)
         staging.rename(output)
+        if status == 'scored_candidate' and mode == 'live':
+            if _batch_cache is None:
+                cache.publish(entry_path, key, response, origin)
+            else:
+                _batch_cache.defer(stack, entry_path, key, response, origin, check_evidence)
         return manifest
     finally:
         stack.close()
@@ -260,10 +276,11 @@ def prepare(run_dir, output, config_path=CONFIG_PATH):
 
 
 def run(run_dir, output, config_path=CONFIG_PATH, response_path=None, grade_if_missing=False, *,
-        admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None):
+        admission=None, purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False, _result_location=None, _batch_cache=None):
     return _execute(run_dir, output, config_path, execute=True, response_path=response_path,
                     grade_if_missing=grade_if_missing, admission=admission, purpose=purpose,
-                    calibration=calibration, cache_dir=cache_dir, fresh_candidate=fresh_candidate, _result_location=_result_location)
+                    calibration=calibration, cache_dir=cache_dir, fresh_candidate=fresh_candidate, _result_location=_result_location,
+                    _batch_cache=_batch_cache)
 
 
 def main():

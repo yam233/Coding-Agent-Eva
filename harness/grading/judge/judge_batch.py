@@ -109,6 +109,7 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.judge-batch-', dir=output.parent))
     judge_map = {}
+    batch_cache = cache.BatchPublication()
     try:
         for case in cases:
             if case['status'] != 'ready':
@@ -126,7 +127,7 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
                 result = judge_run.run(run_dir, child, config_path,
                                        grade_if_missing=grade_if_missing, admission=admission,
                                        cache_dir=cache_dir, fresh_candidate=fresh_candidate,
-                                       _result_location=final_child)
+                                       _result_location=final_child, _batch_cache=batch_cache)
                 if (not isinstance(result, dict)
                         or result.get('identity', {}).get('instance_id') != case['instance_id']
                         or result.get('source_run_dir') != str(run_dir)
@@ -171,8 +172,10 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
         if output.exists():
             raise FileExistsError('Batch output appeared during scoring')
         staging.rename(output)
+        batch_cache.publish()
         return manifest
     finally:
+        batch_cache.locks.close()
         if staging.exists():
             shutil.rmtree(staging)
 

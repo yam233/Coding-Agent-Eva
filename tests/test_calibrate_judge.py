@@ -39,6 +39,13 @@ class CalibrateJudgeTests(unittest.TestCase):
         rows, _ = read_candidates()
         cls.mapping = {r['instance_id']: str(test_run(cls.root / 'runs', r)) for r in rows}
         for index, run_dir in enumerate(cls.mapping.values()):
+            if index == 1:
+                # Official grading may appear after making a calibration. Start
+                # with a patch-exported source for which no invocation exists.
+                path = Path(run_dir) / 'run.json'
+                metadata = json.loads(path.read_text())
+                metadata.update(status='patch_exported', container_cleanup='passed')
+                write_json(path, metadata)
             events_path = Path(run_dir) / 'events.jsonl'
             events = json_lines(events_path)
             events[1]['observation']['content'] = [{'type': 'text', 'text': 'Synthetic check failed.'}]
@@ -92,6 +99,24 @@ class CalibrateJudgeTests(unittest.TestCase):
             run = next(iter(self.mapping.values()))
             plan = policy.Admission([(run, judge_run.CONFIG_PATH)], purpose='pilot', calibration=output)
             plan.check(run, judge_run.CONFIG_PATH)
+            # Current calibration must be checked at the last paid boundary, even
+            # when all previously indexed bytes remain intact.
+            extra = output / 'new-unbound-file'
+            extra.write_text('added after admission')
+            with self.assertRaisesRegex(ValueError, 'inventory'):
+                plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
+            extra.unlink()
+            other = Path(list(self.mapping.values())[1])
+            self.assertNotEqual(str(other), run)
+            grading = other / 'grading'
+            grading.mkdir()
+            try:
+                write_json(grading / 'invocation.json', {})
+                with self.assertRaisesRegex(ValueError, 'differ|changed|source|identity|checksum'):
+                    plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
+            finally:
+                shutil.rmtree(grading)
+            plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
             different = Path(td) / 'different.json'
             different.write_bytes(judge_run.CONFIG_PATH.read_bytes() + b' ')
             with self.assertRaisesRegex(ValueError, 'condition|calibration'):
@@ -144,7 +169,9 @@ class CalibrateJudgeTests(unittest.TestCase):
             key = sorted(self.judge_map)[0]
             manifest = judge_run.run(self.mapping[key], root / 'hit', cache_dir=self.root / 'cache')
             self.assertEqual(manifest['mode'], 'cache_reused')
-            write_json(root / 'map.json', {key: str(root / 'hit')})
+            write_json(root / 'map.json', dict(self.judge_map, **{key: str(root / 'hit')}))
+            shutil.copyfile(Path(self.judge_map[key]) / 'receipt.json', root / 'hit/receipt.json')
+            manifest['files_sha256']['receipt.json'] = digest(root / 'hit/receipt.json')
             manifest['mode'] = 'live'
             write_json(root / 'hit/manifest.json', manifest)
             with self.assertRaisesRegex(ValueError, 'receipt'):

@@ -165,7 +165,8 @@ def _judge(folder, wrapper, selected, sources, scratch, index):
             cache.verify_origin(origin, response, key)
             if (origin['source_run_dir'] != str(run_dir) or origin.get('input_sha256') != rebuilt['input_sha256']
                     or receipt['purpose'] not in ('candidate', 'diagnostic', 'pilot')
-                    or (mode == 'live' and (receipt.get('attempt_id') != origin['attempt_id']
+                    or (mode == 'live' and (str(folder) != origin['result_dir']
+                        or receipt.get('attempt_id') != origin['attempt_id']
                         or receipt['purpose'] != origin['purpose']
                         or origin['parser_sha256'] != digest(ROOT / 'harness/grading/judge/judge_prompt.py')))
                     or (mode == 'cache_reused' and receipt.get('attempt_id') is not None)):

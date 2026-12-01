@@ -4,9 +4,11 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from harness.grading.hard_grade import load_hard_grade
+from harness.grading.judge import attempts as judge_journal
 from harness.runtime.run_gold_task import agent_condition
 from harness.runtime.usage import (
     METRICS, aggregate_usage, fingerprint, normalize_usage, strict_json, validate_normalized_usage,
@@ -59,6 +61,11 @@ def _judge_artifact(folder, name, manifest):
     return result
 
 
+def _judge_usage(normalized, attempted):
+    return dict(aggregate_usage([normalized] if attempted else []), attempts=int(attempted),
+                retry_attempts=0, unknown_usage_attempts=int(attempted and normalized.get('total_tokens') is None))
+
+
 def _judge_row(folder):
     manifest = _read(folder / 'manifest.json')
     source = Path(manifest['source_run_dir']).resolve()
@@ -89,13 +96,66 @@ def _judge_row(folder):
         if (type(attempted) is not bool or execution.get('mode') != mode
                 or execution.get('version') != 'judge-execution-receipt-v1' or (reused and attempted)):
             raise ValueError('Invalid Judge execution receipt')
+        ident = execution.get('attempt_id')
+        if attempted and (not isinstance(ident, str) or not re.fullmatch('[0-9a-f]{32}', ident)):
+            raise ValueError('Invalid Judge transport attempt ID')
+        if not attempted and ident is not None:
+            raise ValueError('Unexpected Judge transport attempt ID')
+        if attempted and execution.get('origin') is not None and execution['origin'].get('attempt_id') != ident:
+            raise ValueError('Judge execution and origin attempt IDs differ')
     else:
         attempted = not reused and failure.get('stage') != 'prepare'
-    summary = dict(aggregate_usage([normalized] if attempted else []), attempts=int(attempted),
-                   retry_attempts=0, unknown_usage_attempts=int(attempted and normalized.get('total_tokens') is None))
+    summary = _judge_usage(normalized, attempted)
     row = _row(source, run, condition, reused, manifest['status'], summary, manifest.get('phase_elapsed_seconds'))
-    row.update(artifact=str(folder), mode=mode)
+    row.update(artifact=str(folder), mode=mode, attempt_id=execution.get('attempt_id'))
+    if row['attempt_id']:
+        row.update(cache_key=execution.get('cache_key'), wire_sha256=manifest.get('wire_sha256'),
+                   identity_sha256=fingerprint(manifest['identity']), usage_sha256=fingerprint(normalized),
+                   purpose=execution.get('purpose'), result_dir=str(folder))
     return row
+
+
+def _journal_row(path, entry):
+    cfg = entry['condition']
+    condition = {k: cfg[k] for k in ('model_id', 'policy_sha256', 'judge_config_sha256', 'prompt_sha256')}
+    condition.update(judge_condition=cfg, agent_condition=entry['agent_condition_sha256'],
+                     judge_version=entry['judge_version'], prompt_version=entry['prompt_version'])
+    normalized = entry['usage_normalized']
+    # An accounting receipt alone cannot establish a source-verified official pass.
+    return {**{k: entry[k] for k in ('attempt_id', 'instance_id', 'run_id', 'result_dir', 'cache_key',
+                                      'wire_sha256', 'identity_sha256', 'purpose')},
+            'source_run': entry['source_run_dir'], 'condition': condition, 'reused': False,
+            'status': 'journal_' + entry['state'], 'usage': _judge_usage(normalized, True),
+            'hard_status': 'not_verified', 'resolved': None, 'phase_elapsed_seconds': {},
+            'artifact': str(path), 'mode': 'live', 'usage_sha256': fingerprint(normalized)}
+
+
+def _judge_rows(judges, journals):
+    rows = [_judge_row(folder) for folder in sorted({Path(p).resolve() for p in judges})]
+    seen_journals = {}
+    for folder in sorted({Path(p).resolve() for p in journals}):
+        if not folder.is_dir():
+            raise ValueError('Judge attempt journal directory is missing')
+        for path in sorted(folder.glob('*.json')):
+            entry = judge_journal.read(path)
+            attempt = entry['attempt_id']
+            if seen_journals.setdefault(attempt, entry) != entry:
+                raise ValueError('Contradictory copies of Judge attempt journal')
+            rows.append(_journal_row(path, entry))
+    result, counted = [], {}
+    for row in rows:
+        attempt = row.get('attempt_id')
+        if attempt:
+            fields = ('source_run', 'run_id', 'instance_id', 'result_dir', 'condition', 'purpose',
+                      'cache_key', 'wire_sha256', 'identity_sha256', 'usage_sha256')
+            signature = {k: row[k] for k in fields}
+            if attempt in counted:
+                if signature != counted[attempt]:
+                    raise ValueError('Contradictory result and journal for Judge attempt')
+                continue
+            counted[attempt] = signature
+        result.append(row)
+    return result
 
 
 def _sum_complete(values):
@@ -168,7 +228,7 @@ def _run_record(folder, *, unpublished=False):
         return None, diagnostic
 
 
-def build_report(*, runs=(), experiments=(), judges=()):
+def build_report(*, runs=(), experiments=(), judges=(), judge_attempts=()):
     selected = {(folder, False): ({}, _run_record(folder)[0])
                 for folder in {Path(p).resolve() for p in runs}}
     agent_rows, unattributed = [], []
@@ -202,7 +262,7 @@ def build_report(*, runs=(), experiments=(), judges=()):
         row = _row(folder, run, condition, reused, run['status'], _agent_usage(folder, run), phases)
         row.update(termination_reason=run.get('termination_reason'), batch_error=state.get('error_type'))
         agent_rows.append(row)
-    judge_rows = [_judge_row(folder) for folder in sorted({Path(p).resolve() for p in judges})]
+    judge_rows = _judge_rows(judges, judge_attempts)
     groups = _groups(agent_rows)
     if unattributed:
         # These attempts may belong to any Agent condition in the input. Keep
@@ -216,12 +276,13 @@ def build_report(*, runs=(), experiments=(), judges=()):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ('run', 'experiment', 'judge'):
+    for arg in ('run', 'experiment', 'judge', 'judge-attempts'):
         parser.add_argument('--' + arg, action='append', type=Path, default=[], metavar='DIR')
     args = parser.parse_args()
-    if not any((args.run, args.experiment, args.judge)):
-        parser.error('Provide at least one --run, --experiment or --judge artifact directory')
-    print(json.dumps(build_report(runs=args.run, experiments=args.experiment, judges=args.judge),
+    if not any((args.run, args.experiment, args.judge, args.judge_attempts)):
+        parser.error('Provide at least one Agent, Judge result or Judge attempt directory')
+    print(json.dumps(build_report(runs=args.run, experiments=args.experiment, judges=args.judge,
+                                  judge_attempts=args.judge_attempts),
                      ensure_ascii=False, indent=2, allow_nan=False))
 
 

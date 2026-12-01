@@ -56,6 +56,7 @@ class Admission:
             raise ValueError('Judge request plan exceeds operation limit')
         if (purpose == 'pilot') != (calibration is not None):
             raise ValueError('Pilot admission requires an explicit calibration artifact')
+        self._calibration = Path(calibration).resolve() if calibration is not None else None
         self._purpose = purpose
         self._slots = {}
         self._spent = set()
@@ -119,6 +120,11 @@ class Admission:
             key = self.check(folder, config, cache_key)
             if key in self._spent:
                 raise ValueError('Judge request plan slot already consumed')
+            if self._calibration is not None:
+                from harness.grading.judge.calibrate_judge import verify_pilot
+                # A new official report or extra file is invisible to an inventory
+                # of prior hashes. Reproduce the entire calibration before a POST.
+                verify_pilot(self._calibration, self._slots[key])
             self._spent.add(key)
 
 

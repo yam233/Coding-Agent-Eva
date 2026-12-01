@@ -13,7 +13,7 @@ from harness.datasets.prepare_gold import read_candidates, read_parent
 from harness.grading.judge import judge_batch, judge_client, judge_run
 from harness.runtime.usage import fingerprint
 from harness.runtime.terminal_policy import POLICY
-from harness.cost_report import _judge_row
+from harness.cost_report import _judge_row, build_report
 from tests.test_gold_workflow import test_run, write_json, json_lines, write_lines
 from tests.test_judge_run import reply
 
@@ -78,8 +78,17 @@ class JudgeBoundaryTests(unittest.TestCase):
         by_mode = {r['mode']: json.loads((self.root / name / 'receipt.json').read_text())
                    for r, name in zip(results, ['a', 'b'])}
         self.assertEqual(by_mode['live']['origin'], by_mode['cache_reused']['origin'])
-        with patch.object(judge_run.judge_prompt, 'parse_response', side_effect=ValueError('new parser')):
-            self.assertEqual(self.judge('new-parser')['status'], 'needs_review')
+        original = judge_run.judge_prompt.parse_response
+        def revised(response, **kwargs):
+            if kwargs['identity']['instance_id'] == self.run_dir.name:
+                raise ValueError('new parser rejects cached answer')
+            return original(response, **kwargs)
+        with patch.object(judge_run.judge_prompt, 'parse_response', side_effect=revised):
+            invalid = self.judge('new-parser')
+            self.assertEqual(invalid['mode'], 'cache_reused')
+            self.assertEqual(invalid['cache_key'], results[0]['cache_key'])
+            self.assertEqual(invalid['status'], 'needs_review')
+            self.assertEqual(json.loads((self.root / 'new-parser/failure.json').read_text())['stage'], 'response_validation')
         self.assertEqual(len(self.posts), 1)
         self.assertFalse((self.root / 'new-parser/review.json').exists())
 
@@ -144,6 +153,106 @@ class JudgeBoundaryTests(unittest.TestCase):
             self.judge('mutating')
         self.assertFalse((self.root / 'mutating').exists())
         self.assertFalse(list(self.cache.glob('*.json')))
+
+        group, = build_report(judge_attempts=[self.cache / 'attempts'])['judge']
+        self.assertEqual(group['attempts'], 1)
+        self.assertEqual(group['totals']['total_tokens'], 20)
+        self.assertEqual(group['distinct_resolved'], 0)
+
+    def test_interrupted_transport_retains_unknown_prepost_attempt(self):
+        def interrupt(request, timeout):
+            group, = build_report(judge_attempts=[self.cache / 'attempts'])['judge']
+            self.assertEqual(group['unknown_usage_attempts'], 1)
+            raise KeyboardInterrupt()
+        judge_client.build_opener.return_value.open.side_effect = interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.judge('interrupted')
+        group, = build_report(judge_attempts=[self.cache / 'attempts'])['judge']
+        self.assertEqual(group['attempts'], 1)
+        self.assertEqual(group['unknown_usage_attempts'], 1)
+        self.assertFalse((self.root / 'interrupted').exists())
+        self.assertFalse(list(self.cache.glob('*.json')))
+
+    def test_failed_publication_never_exposes_cache_and_journal_deduplicates(self):
+        def conflict(request, timeout):
+            (self.root / 'conflict').mkdir()
+            return self.post(request, timeout)
+        judge_client.build_opener.return_value.open.side_effect = conflict
+        with self.assertRaises(FileExistsError):
+            self.judge('conflict')
+        judge_client.build_opener.return_value.open.side_effect = self.post
+        original = Path.rename
+        def fail_final(path, target):
+            if target.name in ('rename-fail', 'batch-rename-fail'):
+                raise OSError('injected final rename failure')
+            return original(path, target)
+        with patch.object(Path, 'rename', fail_final):
+            with self.assertRaises(OSError):
+                self.judge('rename-fail')
+            mapping = self.root / 'map.json'
+            write_json(mapping, {self.run_dir.name: str(self.run_dir)})
+            with self.assertRaises(OSError):
+                judge_batch.build(mapping, self.root / 'batch-rename-fail', cache_dir=self.cache)
+        self.assertFalse(list(self.cache.glob('*.json')))
+        self.judge('good')
+        group, = build_report(judges=[self.root / 'good'], judge_attempts=[self.cache / 'attempts'])['judge']
+        self.assertEqual(len(self.posts), 4)
+        self.assertEqual(group['attempts'], 4)
+        self.assertEqual(group['totals']['total_tokens'], 80)
+        self.assertEqual(len(group['records']), 4)
+
+    def test_cost_report_rejects_changed_or_contradictory_journal_entries(self):
+        import shutil
+        self.judge('good')
+        path, = (self.cache / 'attempts').glob('*.json')
+        other = self.root / 'copy'
+        other.mkdir()
+        duplicate = other / path.name
+        shutil.copyfile(path, duplicate)
+        folders = [path.parent, other]
+        group, = build_report(judge_attempts=folders)['judge']
+        self.assertEqual(group['attempts'], 1)
+        entry = json.loads(duplicate.read_text())
+        entry['usage_normalized']['total_tokens'] = 21
+        write_json(duplicate, entry)
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            build_report(judge_attempts=folders)
+        del entry['checksum']
+        write_json(duplicate, dict(entry, checksum=fingerprint(entry)))
+        with self.assertRaisesRegex(ValueError, 'Contradictory'):
+            build_report(judge_attempts=folders)
+        with self.assertRaisesRegex(ValueError, 'Contradictory'):
+            build_report(judges=[self.root / 'good'], judge_attempts=[other])
+        entry['usage_normalized']['total_tokens'] = False
+        write_json(duplicate, dict(entry, checksum=fingerprint(entry)))
+        with self.assertRaisesRegex(ValueError, 'metric'):
+            build_report(judge_attempts=[other])
+
+    def test_paid_result_with_missing_attempt_id_cannot_double_count_journal(self):
+        self.judge('paid')
+        folder = self.root / 'paid'
+        path = folder / 'receipt.json'
+        receipt = json.loads(path.read_text())
+        receipt['attempt_id'] = None
+        write_json(path, receipt)
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        manifest['files_sha256']['receipt.json'] = judge_run.digest(path)
+        write_json(folder / 'manifest.json', manifest)
+        with self.assertRaisesRegex(ValueError, 'attempt'):
+            build_report(judges=[folder], judge_attempts=[self.cache / 'attempts'])
+
+    def test_strict_replay_rejects_ambiguous_bare_and_enveloped_reviews(self):
+        raw = json.dumps(reply())
+        cases = ['{"trace_assessment": {}, ' + raw[1:],
+                 '{"finish_reason":"length","finish_reason":"stop","model":"fixture","content":' + json.dumps(raw) + '}']
+        for i, value in enumerate(cases):
+            path = self.root / ('ambiguous-' + str(i))
+            path.write_text(value)
+            result = self.judge('replay-' + str(i), response_path=path)
+            self.assertEqual(result['status'], 'needs_review')
+            self.assertEqual(result['mode'], 'replay')
+            self.assertFalse((self.root / ('replay-' + str(i)) / 'review.json').exists())
+        self.assertFalse(self.posts)
 
     def test_corrupt_cache_fails_closed_and_never_scores(self):
         self.judge('first')

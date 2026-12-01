@@ -1,5 +1,5 @@
 """Checksummed raw successful responses, serialized across processes by request key."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
@@ -60,8 +60,30 @@ def read(path, key):
     return value
 
 
+class BatchPublication:
+    """Keep each successful key locked until its final batch result exists."""
+    def __init__(self):
+        self.locks = ExitStack()
+        self.pending = []
+
+    def defer(self, stack, path, key, response, origin, check_sources):
+        self.locks.enter_context(stack.pop_all())
+        self.pending.append((path, key, response, origin, check_sources))
+
+    def publish(self):
+        for path, key, response, origin, check_sources in self.pending:
+            check_sources()
+            publish(path, key, response, origin)
+
+
 def publish(path, key, response, origin):
     verify_origin(origin, response, key)
+    folder = Path(origin['result_dir'])
+    manifest = verify_bundle(folder)
+    receipt = strict_json((folder / 'receipt.json').read_bytes())
+    if (manifest.get('mode') != 'live' or manifest.get('status') != 'scored_candidate'
+            or manifest.get('cache_key') != key or receipt.get('origin') != origin):
+        raise ValueError('Cannot cache an unpublished or different Judge result')
     entry = {'version': 'judge-cache-v1', 'cache_key': key, 'origin': origin, 'response': response}
     entry['checksum'] = object_digest(entry)
     with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as handle:
