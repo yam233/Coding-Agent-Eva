@@ -58,6 +58,8 @@ tests/                                # 离线自动化测试
 
 新批次默认采用 [execution-budget-v1](config/execution-budget-v1.json)：Agent 300秒、60轮、单次输出4096 tokens、每 run 累计100万 tokens（含缓存输入）。每次请求及重试先预留预算；用量不明时保留预留额。终端模型视图最多4096个 UTF-8字节，原始 PTY 按上限保存并记录缺口。旧实验绑定原策略与源码哈希，应建立新实验版本使用新策略，不能直接改写后续跑。30条A轮材料尚未全部就绪。
 
+P0/P1 的测试结果、无模型 Docker 探针、历史轨迹离线对照及尚未实测的范围见[验证记录](docs/resource-budget-validation.md)。
+
 使用 `.venv/bin/python -m harness.cost_report --experiment <批次目录>` 查看成本 JSON；可追加多个 `--run <运行目录>` 和 `--judge <评分目录>`。Agent 与 Judge 分开统计，相同实验条件下的失败及重试均计入成本；Cost-of-Pass 以官方通过的不同实例数为分母。缺少实际费用或通过数为0时结果为 `null`，缓存/历史复用不算新付费运行。 使用 `--judge-attempts <缓存目录>/attempts` 可纳入未发布或中断的 Judge 费用记录，并与 `--judge` 按请求 ID 去重。默认路径为 `.cache/judge-v2/attempts`；它是费用证据，应与结果一起保留。共享目录包含其全部历史请求，按实验统计时应使用对应的缓存/日志范围。
 
 原始母库作为基准源，不直接修改。当前本地母库文件和目录已移除写权限；
