@@ -66,7 +66,7 @@ class GoldSelectionTests(unittest.TestCase):
             evidence = row['evaluation_labels']['difficulty']['evidence'][0]
             if evidence['score'] == 1:
                 evidence['score'] = 0
-        with self.assertRaisesRegex(ValueError, 'boundary'):
+        with self.assertRaisesRegex(ValueError, '边界'):
             self.api.select_gold_candidates(no_boundary)
 
     def test_rejects_inconsistent_proxy_labels_and_insufficient_hard_capacity(self):
@@ -83,7 +83,7 @@ class GoldSelectionTests(unittest.TestCase):
         for row in hard[5:]:
             row['evaluation_labels']['difficulty']['value'] = '简单'
             row['evaluation_labels']['difficulty']['evidence'][0]['score'] = 0
-        with self.assertRaisesRegex(ValueError, 'Insufficient'):
+        with self.assertRaisesRegex(ValueError, '数量不足'):
             self.api.select_gold_candidates(rows)
 
 

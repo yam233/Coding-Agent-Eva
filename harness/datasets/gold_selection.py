@@ -1,4 +1,4 @@
-"""Select tasks for future gold annotation, without inventing trajectory labels."""
+"""为后续黄金标注筛选任务，不编造轨迹标签。"""
 
 from collections import Counter
 import hashlib
@@ -22,34 +22,33 @@ def _proxy_score(row):
         score = row['evaluation_labels']['difficulty']['evidence'][0]['score']
         difficulty = row['evaluation_labels']['difficulty']['value']
     except (KeyError, TypeError, IndexError) as exc:
-        raise ValueError('Missing estimated-difficulty evidence') from exc
+        raise ValueError('缺少估计难度证据') from exc
     if type(score) is not int or not 0 <= score <= 6:
-        raise ValueError('Expected integer v1 difficulty proxy score from 0 to 6')
+        raise ValueError('v1 难度代理分数必须为 0 至 6 的整数')
     expected = '简单' if score <= 1 else '中等' if score <= 3 else '困难'
     if difficulty != expected:
-        raise ValueError('Estimated difficulty label contradicts its recorded proxy score')
+        raise ValueError('估计难度标签与记录的代理分数矛盾')
     return score
 
 
 def select_gold_candidates(rows):
-    """Choose 30 original rows from the fixed 80-row regression candidate pool.
+    """从固定的 80 条回归候选池中选取 30 条原始记录。
 
-    Keep one feasible SHA-256-ranked representative at each proxy score 1, 2, 3,
-    and 4, then use the unchanged quota selector to cover all observed scenes.
-    These anchors straddle the v1 *estimated difficulty* cutoffs. They are not
-    proven process-score boundaries, and no Agent outcome is inferred from them.
+    在代理分数 1、2、3、4 上分别保留一个按 SHA-256 排序的可行代表项，
+    再使用未经修改的配额选择器覆盖全部已观察场景。这些锚点跨越 v1 的
+    估计难度分界，不是已经证实的过程分数边界，也不能据此推断 Agent 结果。
 
-    The caller verifies the upstream manifest/hash. This function validates its
-    expected pool shape and leaves all task fields and provisional labels intact.
+    调用方验证上游清单与哈希。本函数校验候选池是否符合预期结构，
+    并保持所有任务字段和临时标签不变。
     """
     rows = list(rows)
     if len(rows) != 80:
-        raise ValueError('Gold candidates require the 80-row regression pool')
+        raise ValueError('黄金候选集必须基于 80 条回归候选池')
     ids = [row.get('instance_id') if isinstance(row, dict) else None for row in rows]
     if any(not isinstance(value, str) or not value for value in ids) or len(set(ids)) != 80:
-        raise ValueError('Regression pool must contain 80 unique instance IDs')
+        raise ValueError('回归池必须包含 80 个不同的实例 ID')
     scores = {row['instance_id']: _proxy_score(row) for row in rows}
-    # Fail on infeasible quotas before trying individual boundary representatives.
+    # 在尝试各边界代表项前，先拒绝不可行的配额。
     select_with_quotas(rows, QUOTAS, SEED, cover_cells=True)
     required, anchors = [], []
     for score in BOUNDARY_SCORES:
@@ -64,7 +63,7 @@ def select_gold_candidates(rows):
             chosen = row
             break
         if chosen is None:
-            raise ValueError(f'No feasible boundary anchor at estimated proxy score {score}')
+            raise ValueError(f'此估计代理分数没有可行的边界锚点：{score}')
         required.append(chosen['instance_id'])
         anchors.append({'instance_id': chosen['instance_id'], 'proxy_score': score,
                         'reason': ('v1估计难度1/2分界两侧候选' if score in (1, 2)
@@ -77,7 +76,7 @@ def select_gold_candidates(rows):
     selected_repos = Counter(row['repo'] for row in selected)
     missing_cells = sorted(source_cells.keys() - selected_cells.keys())
     if missing_cells:
-        raise ValueError('Selection left required observed scene cells uncovered')
+        raise ValueError('筛选后仍有必需的已观察场景单元未覆盖')
     boundaries = Counter(signal['value'] for row in selected
                          for signal in row['evaluation_labels'].get('boundary_signals', []))
     coverage = {

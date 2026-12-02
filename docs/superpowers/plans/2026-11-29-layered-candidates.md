@@ -1,19 +1,19 @@
-# Layered Candidates Implementation Plan
+# 分层候选集实施计划
 
-> **For agentic workers:** Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox syntax for tracking.
+> **执行说明：** 使用 superpowers:executing-plans 逐项实施本计划，用复选框跟踪进度。
 
-**Goal:** 输出可追溯、可复现的300条初标及15/75条候选子集。
-**Architecture:** 纯函数负责指标、规则标签和确定性覆盖抽样；构建脚本验证母库并输出数据、报告和版本记录。
-**Tech Stack:** 现有 Python / datasets，标准库 unittest，无新增依赖。
-**Spec:** docs/superpowers/specs/2026-11-29-layered-candidates-design.md
+**目标：** 输出可追溯、可复现的300条初标及15/75条候选子集。
+**架构：** 纯函数负责指标、规则标签和确定性覆盖抽样；构建脚本验证母库并输出数据、报告和版本记录。
+**技术栈：** 现有 Python / datasets，标准库 unittest，无新增依赖。
+**设计依据：** docs/superpowers/specs/2026-11-29-layered-candidates-design.md
 
-## Global Constraints
+## 全局约束
 
 data/raw 只读；保留原始字段、旧 smoke-v1 和现有 VERSION 内容；只做候选，不运行评测。
 母库 princeton-nlp/SWE-bench_Lite / test / 6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2。
 使用当前工作目录（项目现有文件均未提交，不迁移或替用户提交整个仓库）。
 
-## Review Focus
+## 审查重点
 
 - diff 内容以 ++ / -- 开头时仍正确计数。
 - 无依赖证据不能变成仅标准库；缺少任务线索不能默认 bug。
@@ -21,22 +21,22 @@ data/raw 只读；保留原始字段、旧 smoke-v1 和现有 VERSION 内容；�
 - 原始字段及Agent四字段隔离；生成失败不发布半套产物。
 - 父版本、来源哈希、文件哈希和 VERSION 条数一致，已有版本不可覆盖。
 
-### Task 1: 标签和抽样
-**Files:** harness/dataset_labels.py, tests/test_dataset_labels.py
-**Interfaces:** annotate(row) -> dict; select_candidates(rows, count, seed, required_ids=()) -> list[dict]
+### 任务 1： 标签和抽样
+**文件：** harness/dataset_labels.py, tests/test_dataset_labels.py
+**接口：** annotate(row) -> dict; select_candidates(rows, count, seed, required_ids=()) -> list[dict]
 - [x] 添加原始字段保真、diff计数、未知依赖、任务冲突、重复ID、覆盖抽样与排序稳定测试。
 - [x] 执行 unittest，确认新功能缺失导致失败。
 - [x] 实现指标解析、带证据标签、覆盖抽样，执行测试通过。
 
-### Task 2: 导出与审核资料
-**Files:** harness/prepare_layered.py, tests/test_prepare_layered.py, docs/layered-candidates.md, README.md, VERSION.md
-**Interfaces:** build(output_root, version_path) -> dict；读取固定本地母库，追加 VERSION。
+### 任务 2： 导出与审核资料
+**文件：** harness/prepare_layered.py, tests/test_prepare_layered.py, docs/layered-candidates.md, README.md, VERSION.md
+**接口：** build(output_root, version_path) -> dict；读取固定本地母库，追加 VERSION。
 - [x] 添加真实临时目录构建测试，验证原始字段、输入隔离、集合大小/包含、版本链、文件校验、重建一致与拒绝覆盖。
 - [x] 确认失败，完成构建脚本和中文说明。
 - [x] 生成 data/processed/layered-candidate-v1，检查覆盖报告和代表实例。
 - [x] 执行完整 unittest suite 及独立产物检查，记录结果。
 
-## Progress
+## 进展
 
 已确认用户选择自动初标候选方案；采用当前 checkout，未触碰现有未提交文件。
 

@@ -1,4 +1,4 @@
-"""Source-bound machine review of an existing run; official grading remains separate."""
+"""对已有运行进行绑定来源的机器评审，官方判分保持独立。"""
 import argparse
 from contextlib import ExitStack
 from datetime import datetime
@@ -27,7 +27,8 @@ from harness.common.swebench_artifacts import agent_input
 CONFIG_PATH = ROOT / 'config/judge-v1.json'
 CODE_FILES = ('harness/reporting.py', 'harness/grading/judge/judge_run.py', 'harness/grading/judge/judge_prompt.py', 'harness/grading/judge/judge_client.py',
               'harness/grading/judge/judge_replay.py', 'harness/grading/judge/attempts.py', 'harness/grading/judge/cache.py', 'harness/grading/judge/policy.py', 'harness/runtime/usage.py',
-              'harness/runtime/terminal_policy.py', 'harness/grading/grade_swebench.py', 'harness/common/swebench_artifacts.py')
+              'harness/runtime/terminal_policy.py', 'harness/runtime/terminal_evidence.py',
+              'harness/grading/grade_swebench.py', 'harness/common/swebench_artifacts.py')
 
 
 def now():
@@ -40,15 +41,15 @@ prompt_digest = judge_prompt.prompt_digest
 def _target(output, run_dir):
     output = Path(output).resolve()
     if output.exists():
-        raise FileExistsError(f'Refusing existing output: {output}')
+        raise FileExistsError(f'拒绝使用已有输出：{output}')
     if output.is_relative_to(run_dir) or output.is_relative_to(ROOT / 'data'):
-        raise ValueError('Judge output cannot be inside source run or datasets')
+        raise ValueError('Judge 输出不能位于源运行目录或数据集内')
     return output
 
 
 def _check(sources):
     if any(not Path(p).is_file() or digest(p) != wanted for p, wanted in sources.items()):
-        raise ValueError('Source changed during Judge analysis')
+        raise ValueError('Judge 分析期间来源发生变化')
 
 
 def _task(run_dir):
@@ -58,9 +59,9 @@ def _task(run_dir):
     row = _dataset_row(metadata, sources)
     task = agent_input(row)
     if metadata.get('base_commit') != task['base_commit']:
-        raise ValueError('Run base_commit differs from dataset')
+        raise ValueError('运行 base_commit 与数据集不一致')
     if 'repo' in metadata and metadata['repo'] != task['repo']:
-        raise ValueError('Run repository differs from dataset')
+        raise ValueError('运行仓库与数据集不一致')
     hashes = sources['dataset_source_files']
     hashes[str(run_dir / 'run.json')] = hashlib.sha256(raw).hexdigest()
     return metadata, task, hashes
@@ -68,20 +69,20 @@ def _task(run_dir):
 
 def _grade(run_dir, metadata):
     if (run_dir / 'grading').exists():
-        return  # Official results/caches are never overwritten.
+        return  # 禁止覆盖官方结果或缓存。
     if metadata.get('status') != 'patch_exported':
-        return  # Failed/incomplete execution is not a hard zero.
+        return  # 失败或未完成的执行不能判为硬分零分。
     python = ROOT / '.venv-swebench/bin/python'
     if not python.is_file():
-        raise ValueError('Pinned official SWE-bench Python environment is missing')
+        raise ValueError('缺少固定版本的官方 SWE-bench Python 环境')
     try:
         result = subprocess.run([str(python), '-m', 'harness.grading.grade_swebench', str(run_dir)],
                                 cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=metadata.get('config', {}).get('evaluation_timeout_seconds', 1800) + 600)
     except subprocess.TimeoutExpired:
-        raise RuntimeError('Official grading timed out; inspect run grading artifacts') from None
+        raise RuntimeError('官方判分超时，请检查运行的判分产物') from None
     if result.returncode != 0:
-        raise RuntimeError('Official grading did not complete; inspect run grading artifacts')
+        raise RuntimeError('官方判分未完成，请检查运行的判分产物')
 
 
 
@@ -94,7 +95,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
     config = load_config(config_path)
     version = JudgeVersion(config)
     if digest(config_path) != config_sha:
-        raise ValueError('Judge config changed while loading')
+        raise ValueError('加载期间 Judge 配置发生变化')
     metadata, task, sources = _task(run_dir)
     mode = 'replay' if response_path is not None else 'live' if execute else 'prepare'
     condition = policy.condition(config_path)
@@ -102,14 +103,14 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         if admission is None:
             admission = policy.Admission([(run_dir, config_path)], purpose=purpose, calibration=calibration)
         elif type(admission) is not policy.Admission or calibration is not None or purpose != 'candidate':
-            raise ValueError('Specify one shared Judge admission or an operation purpose')
+            raise ValueError('请指定一个共享 Judge 准入对象或操作用途')
         admission.check(run_dir, config_path)
         purpose = admission.purpose
         if fresh_candidate and purpose != 'candidate':
-            raise ValueError('Only selected candidate trials can request a fresh result')
+            raise ValueError('仅所选候选试验可以请求新结果')
         cache_dir = cache.directory(cache_dir, (run_dir, output, ROOT / 'data', config_path, *admission.source_bundles))
     elif fresh_candidate or admission is not None or calibration is not None or purpose != 'candidate':
-        raise ValueError('Paid operation options require live mode')
+        raise ValueError('付费操作选项必须使用实时模式')
     if grade_if_missing:
         _grade(run_dir, metadata)
     sources[str(config_path)] = config_sha
@@ -135,20 +136,20 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
 
     def check_evidence():
         _check(sources)
-        # An official report can appear after preparation. Files absent from the
-        # original hash inventory require an explicit re-read of the verdict.
+        # 准备完成后可能出现官方报告。原哈希清单中不存在的文件
+        # 需要通过显式重新读取判定结果进行核查。
         if load_hard_grade(run_dir, metadata) != evidence['sources']['hard']:
-            raise ValueError('Official hard evidence changed during Judge analysis')
+            raise ValueError('Judge 分析期间官方硬证据发生变化')
 
     def check_target():
         check_evidence()
-        # The actual request is fixed once serialized. Re-read dynamic terminal
-        # dependencies (including absent files), condition and body identity
-        # against the source-bound task/evidence after any pilot verification.
+        # 实际请求序列化后即固定。试用验证后，重新读取动态终端依赖
+        # （包括缺失文件），并核对条件与请求体标识是否仍绑定到
+        # 原有任务及证据。
         terminal_now, hashes_now = judge_prompt.terminal_evidence(run_dir, metadata, events, {})
         current = cache.request_fingerprints(request, config, policy.condition(config_path), task, evidence, hashes_now)
         if terminal_now != terminal or current != (key, wire_hash):
-            raise ValueError('Judge target request changed before transport')
+            raise ValueError('传输前 Judge 目标请求发生变化')
 
     def before_send():
         nonlocal attempt, attempt_id, stage, transport_started
@@ -166,7 +167,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         analysis_manifest = json.loads((staging / 'analysis/manifest.json').read_text())
         for path, expected in analysis_manifest['source_files_sha256'].items():
             if path in sources and sources[path] != expected:
-                raise ValueError('Source changed before Judge analysis')
+                raise ValueError('Judge 分析前来源发生变化')
             sources[path] = expected
         for name, expected in analysis_manifest['implementation_sha256'].items():
             sources[str(ROOT / name)] = expected
@@ -174,7 +175,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         score = json.loads((staging / 'analysis/score.json').read_text())
         events_bytes = (run_dir / 'events.jsonl').read_bytes()
         if hashlib.sha256(events_bytes).hexdigest() != evidence['trace']['sha256']:
-            raise ValueError('Source changed before Judge projection')
+            raise ValueError('Judge 投影前来源发生变化')
         rubric = load_rubric()
         dump(staging / 'task.json', task)
         dump(staging / 'evidence.json', evidence)
@@ -182,7 +183,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         try:
             stage = 'trace_integrity'
             if not evidence['trace']['integrity']['structurally_valid']:
-                raise ValueError('Structurally invalid trace requires review')
+                raise ValueError('轨迹结构无效，需要复核')
             events = [json.loads(line) for line in events_bytes.decode('utf-8').splitlines()]
             stage = 'terminal_evidence'
             terminal, sidecars = judge_prompt.terminal_evidence(run_dir, metadata, events, sources)
@@ -200,31 +201,31 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                     with response_path.open('rb') as handle:
                         response_bytes = handle.read(config['max_response_bytes'] + 1)
                     if len(response_bytes) > config['max_response_bytes']:
-                        raise ValueError('Imported Judge response exceeds the configured byte limit')
+                        raise ValueError('导入的 Judge 响应超出配置的字节上限')
                     sources[str(response_path)] = hashlib.sha256(response_bytes).hexdigest()
                     if _response_sha256 is not None and sources[str(response_path)] != _response_sha256:
-                        raise ValueError('Replay response changed after comparison preparation')
+                        raise ValueError('比较准备完成后回放响应发生变化')
                     binding = replay_binding(response_path, staging, {
                         'max_response_bytes': config['max_response_bytes'], 'identity': evidence['identity'],
                         'source_run_dir': str(run_dir), 'judge_config_sha256': config_sha,
                         'model_id': config['model_id'], 'prompt_version': version.prompt_version, 'prompt_sha256': version.prompt_digest(),
                         'input_sha256': request['input_sha256'], 'cache_key': key, 'wire_sha256': wire_hash, 'condition': condition})
                     if binding['sha256'] != sources[str(response_path)]:
-                        raise ValueError('Replay source changed')
+                        raise ValueError('回放来源发生变化')
                     replay_kind = binding['kind']
                     imported = strict_json(response_bytes)
                     if isinstance(imported, dict) and 'content' in imported:
                         incoming = imported
                     elif (not version.concise and isinstance(imported, dict)
                           and set(imported) == {'trace_assessment', 'dimensions', 'attribution'}):
-                        # Bare v1 has no designated visible-text field. Validate every nested
-                        # field before the review becomes eligible for public response storage.
+                        # 裸 v1 评审没有指定的可见文本字段。公开保存响应前，
+                        # 必须先校验评审中的每个嵌套字段。
                         content = json.dumps(imported, ensure_ascii=False)
                         review = parse_review(content)
                         incoming = {'content': content, 'model': config['model_id']}
                         legacy_bare = True
                     else:
-                        raise ValueError('Expected a public Judge response envelope or strict bare v1 review')
+                        raise ValueError('必须提供公开 Judge 响应封装或严格的裸 v1 评审')
                 else:
                     entry_path = stack.enter_context(cache.locked(cache_dir, key))
                     admission.check(run_dir, config_path, key)
@@ -245,7 +246,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                             if transport_started is not None:
                                 transport_elapsed = monotonic() - transport_started
                         if attempt_id is None:
-                            raise RuntimeError('Missing paid transport admission')
+                            raise RuntimeError('缺少付费传输准入')
                 stage = 'response_validation'
                 response = visible_response(incoming)
                 if mode == 'live':
@@ -257,24 +258,24 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
                 dump(staging / 'response.json', response)
                 if admission and not admission.accepts_returned_model(config_path, response['model']):
                     stage = 'pilot_model_drift'
-                    raise ValueError('Pilot response differs from the calibrated model')
+                    raise ValueError('试用响应与已校准模型不一致')
                 if response['finish_reason'] != 'stop' and not legacy_bare:
-                    raise ValueError('Incomplete Judge response')
+                    raise ValueError('Judge 响应不完整')
                 if not legacy_bare:
                     review = parse_review(response['content'])
                 if request['projection']['needs_review'] and review['trace_assessment']['complete_for_scoring']:
                     review = None
-                    raise ValueError('Known projection gaps cannot be declared complete')
+                    raise ValueError('存在已知投影缺口时不能声明完整')
                 score = score_review(evidence['sources']['hard'], evidence['trace'], review, rubric,
                                      evidence['identity'], evidence['sources'])
                 dump(staging / 'review.json', review)
         except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
-            # Never serialize arbitrary exception text: providers may echo credentials/body.
+            # 禁止序列化任意异常文本：服务商可能回显凭据或正文。
             failure = {'stage': stage, 'type': type(exc).__name__, 'scores_imputed': False}
             if isinstance(exc, JudgeInputLimit):
                 failure.update(exc.details)
                 if request is not None:
-                    # Canonical messages fit; the additional wire envelope crossed the limit.
+                    # 规范化消息未超限，但额外的传输封装导致超限。
                     projection = request['projection']
                     failure.update(projection_issues=projection['issues'],
                                    observation_omissions=projection.get('observation_omissions', []))
@@ -315,7 +316,7 @@ def _execute(run_dir, output, config_path, *, execute, response_path=None, grade
         dump(staging / 'manifest.json', manifest)
         check_evidence()
         if output.exists():
-            raise FileExistsError('Output appeared during Judge analysis')
+            raise FileExistsError('Judge 分析期间出现了同名输出')
         staging.rename(output)
         if _batch_cache is not None:
             _batch_cache.bind_child(output, manifest, check_target if key is not None else check_evidence)
@@ -349,12 +350,12 @@ def main():
     parser.add_argument('run_dir', type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--config', default=CONFIG_PATH, type=Path)
-    parser.add_argument('--response', type=Path, help='Offline replay only; never establishes model calibration')
+    parser.add_argument('--response', type=Path, help='仅用于离线回放，不能据此认定模型完成校准')
     parser.add_argument('--grade-if-missing', action='store_true')
     policy.cli_arguments(parser)
     args = parser.parse_args()
     if args.command == 'prepare' and (args.response or args.grade_if_missing or args.fresh_candidate or args.calibration or args.purpose != 'candidate'):
-        parser.error('prepare cannot grade or import a model response')
+        parser.error('prepare 不能判分或导入模型响应')
     result = (prepare(args.run_dir, args.output, args.config) if args.command == 'prepare' else
               run(args.run_dir, args.output, args.config, args.response, args.grade_if_missing,
                   purpose=args.purpose, calibration=args.calibration, cache_dir=args.cache_dir, fresh_candidate=args.fresh_candidate))

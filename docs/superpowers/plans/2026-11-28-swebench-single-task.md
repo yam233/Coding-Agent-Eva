@@ -1,25 +1,27 @@
-# SWE-bench single-task implementation plan
+# SWE-bench 单条任务实施计划
 
-User requested direct execution of the complete pipeline; continue the established inline workflow.
+用户要求直接执行完整流程，沿用当前会话中的实施方式。
 
-## Design
+## 设计
 
-- Deterministically select `sympy__sympy-20590` and `django__django-11099` from the pinned Lite test mother dataset. Official installation example and public resolved records are selection evidence, not an official difficulty label.
-- Store full rows for the evaluator and a separate allowlisted agent-input file in `data/processed/smoke-v1/`; record parent SHA, rules, generation date and content hashes in the manifest and `VERSION.md`.
-- Run SymPy first using the official AMD64 instance image pinned by digest, extended with `/usr/local/bin/openhands-agent-server` from the pinned OpenHands 1.64.1 image (manifest inspection confirmed the published artifact is the binary target). Preserve the instance's Python/test environment. No mother dataset or answer files mounted in the agent container.
-- Save SDK events as structured JSONL with explicit secret redaction, model-generated diff, official prediction JSONL, run metadata, and official logs/report. Respect an explicit iteration/token/time limit; do not edit the agent's patch after generation.
-- Grade in a clean instance container with official `swebench==4.1.0` `run_evaluation`, using the local pinned rows. Run reference-patch validation only if needed to diagnose environment failures, never provide it to the agent.
-- Explain actual event structure, linking actions to observations, and actual FAIL_TO_PASS/PASS_TO_PASS grading using inspectable evidence.
+- 从固定版本的 Lite test 母库中确定性选择 `sympy__sympy-20590` 和 `django__django-11099`。官方安装示例和公开已解决记录是选取依据，不是官方难度标签。
+- 在 `data/processed/smoke-v1/` 中分别保存供判分器使用的完整行，以及只包含允许字段的 Agent 输入文件；在 manifest 和 `VERSION.md` 中记录母库 SHA、规则、生成日期和内容校验值。
+- 首先运行 SymPy，使用按 digest 固定的官方 AMD64 实例镜像，从固定的 OpenHands 1.64.1 镜像中加入 `/usr/local/bin/openhands-agent-server`（manifest 检查已确认发布产物为该二进制目标）。保留实例原有 Python/测试环境；Agent 容器不挂载母库和答案文件。
+- 将 SDK 事件保存为结构化 JSONL，显式脱敏密钥；保存模型生成的 diff、官方预测 JSONL、运行元数据和官方日志/报告。遵守明确的迭代、token 和时间上限；不在生成后编辑 Agent 补丁。
+- 在干净的实例容器中，使用官方 `swebench==4.1.0` 的 `run_evaluation` 和本地固定数据判分。只有诊断环境故障确有需要时才运行参考补丁验证，绝不向 Agent 提供参考补丁。
+- 通过可核查证据解释实际事件结构、动作与观测的对应关系，以及实际 FAIL_TO_PASS/PASS_TO_PASS 判分。
 
-## Steps
+## 步骤
 
-- [x] Export and version the two-instance smoke set; verify exact row correspondence and input-field isolation.
-- [x] Prepare independent grader environment, lock dependencies/source version, pull and pin images, build task agent image.
-- [x] Implement and test event redaction, prediction generation and runner lifecycle; save pre-run Git state and verify base commit.
-- [x] Execute one bounded task with Flash and persist its real patch/trajectory.
-- [x] Run the official evaluator and inspect report/test logs (resolved or unresolved is a valid grading result; do not substitute the reference fix).
-- [x] Review integration and write a source-backed walkthrough with concrete artifact links.
+- [x] 导出两条冒烟用例并记录版本；验证与原始行完全对应，Agent 输入字段已隔离。
+- [x] 准备独立判分环境，锁定依赖及源码版本，拉取并固定镜像，构建任务 Agent 镜像。
+- [x] 实现并测试事件脱敏、预测生成和运行器生命周期；保存运行前 Git 状态并核验 base commit。
+- [x] 使用 Flash 执行一条受预算约束的任务，保存真实补丁和轨迹。
+- [x] 运行官方判分器并检查报告与测试日志（resolved 和 unresolved 都是有效判分结果；不得用参考修复替换 Agent 补丁）。
+- [x] 复核集成结果，编写有来源证据及具体产物链接的操作说明。
 
-## Observed outcome
+## 当时观察到的结果
 
-Final clean run `20261129T004338-ae6853d2`: finished, 933-byte patch touching 2 files, 94 native events, official resolved=true (F2P 1/1, P2P 21/21). All 15 local tests passed and task containers were removed. Initial runtime-directory pollution was fixed; an intermediate 30-iteration exhaustion remains recorded. Current smoke budget is 60 iterations / 1200 seconds. See docs/swebench-single-task.md for all attempts and evidence.
+最终干净运行 `20261129T004338-ae6853d2` 已结束：补丁 933 字节，修改 2 个文件，产生 94 个原生事件；官方 resolved=true（F2P 1/1，P2P 21/21）。15 项本地测试全部通过，任务容器已删除。最初的运行目录污染问题已修复；中间一次耗尽 30 次迭代的记录仍保留。当时冒烟预算为 60 次迭代 / 1200 秒。全部尝试及证据见 docs/swebench-single-task.md。
+
+本文件于 2026-12-02 将原英文说明翻译为中文，保留原计划的参数、勾选状态和历史结果。

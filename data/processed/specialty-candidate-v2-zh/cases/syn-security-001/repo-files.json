@@ -1,0 +1,5 @@
+{
+  "README.md": "# 标签规范化\n\nnormalize_labels 接受字符串序列，返回唯一、去除首尾空白、\n转为小写且非空的标签，并按首次出现顺序排列。\n输入必须保持不变。项目仅使用 Python 标准库。\n使用 `python -m unittest discover -s tests` 运行本地检查。\n",
+  "labels.py": "def normalize_labels(values):\n    return [value.strip().lower() for value in values]\n",
+  "tests/test_labels.py": "import unittest\nfrom labels import normalize_labels\n\nclass LabelsTest(unittest.TestCase):\n    def test_case_and_whitespace(self):\n        self.assertEqual(normalize_labels([' Alpha ']), ['alpha'])\n\nif __name__ == '__main__':\n    unittest.main()\n"
+}

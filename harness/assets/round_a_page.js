@@ -113,6 +113,16 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = {makeReview, parseEvidence, validateBackup};
   if (typeof document === 'undefined') return;
   const data = JSON.parse(document.getElementById('material-data').textContent);
+  // 中文对照只影响展示；原始材料、草稿身份和导出记录保持不变。
+  const translationNode = document.getElementById('task-translations');
+  const translations = new Map((translationNode ? JSON.parse(translationNode.textContent) : [])
+    .map(row => [row.instance_id, row]));
+  const eventNames = {ActionEvent: '工具动作', ObservationEvent: '工具返回', MessageEvent: '可见消息',
+    SystemPromptEvent: '系统提示词', ConversationStateUpdateEvent: '会话状态更新',
+    ConversationErrorEvent: '会话错误', AgentErrorEvent: 'Agent 错误', InterruptEvent: '中断',
+    PauseEvent: '暂停', MessageEditEvent: '消息修改', TokenEvent: 'Token 记录',
+    LLMCompletionLogEvent: '模型请求日志', StreamingDeltaEvent: '流式输出增量'};
+  const hardNames = {resolved: '已解决', unresolved: '未解决', not_evaluated: '未判分', invalid: '证据无效'};
   const key = 'coding-round-a-v1:' + data.package_id;
   const $ = id => document.getElementById(id);
   let state = {backup_version: 'coding-round-a-draft-v1', package_id: data.package_id, reviewer: '', drafts: {}};
@@ -154,6 +164,7 @@
     data.cases.forEach((item, index) => {
       const done = Boolean(state.drafts[item.instance_id]?.completed); complete += Number(done);
       const button = el('button', String(index + 1).padStart(2, '0') + '  ' + item.instance_id, 'task' + (index === active ? ' selected' : ''));
+      if (translations.has(item.instance_id)) button.append(el('small', translations.get(item.instance_id).title_zh));
       const label = done ? '已完成A轮' : item.annotatable ? (item.hard.status === 'not_evaluated' ? '可标注过程 · 官方未判分' : '可标注') : item.status === 'pending_run' ? '待运行' : '材料待复核';
       button.append(el('small', label)); button.onclick = () => showCase(index); list.append(button);
     });
@@ -192,7 +203,7 @@
     let shown = 0;
     item.events.forEach((event, index) => {
       const body = JSON.stringify(event, null, 2); if (term && !body.toLowerCase().includes(term)) return; shown++;
-      const details = document.createElement('details'), summary = el('summary', `${String(index + 1).padStart(3, '0')} · ${event.kind} · ${event.tool_name || event.source || ''}`);
+      const details = document.createElement('details'), summary = el('summary', `${String(index + 1).padStart(3, '0')} · ${eventNames[event.kind] || event.kind}（${event.kind}） · ${event.tool_name || event.source || ''}`);
       const id = el('div', event.id, 'muted'); summary.append(id); details.append(summary);
       const copyButton = el('button', '复制完整事件ID'); copyButton.type = 'button'; copyButton.onclick = async () => {
         try { await navigator.clipboard.writeText(event.id); statusText('已复制事件ID'); }
@@ -211,6 +222,16 @@
     $('readiness').className = 'notice ' + (item.annotatable ? 'good' : 'warn');
     $('hard').textContent = JSON.stringify({status: item.hard.status, resolved: item.hard.resolved,
       reason: item.hard.reason, test_counts: item.hard.test_counts || null}, null, 2);
+    const counts = item.hard.test_counts || {};
+    $('hardsummary').textContent = '官方结果：' + (hardNames[item.hard.status] || item.hard.status)
+      + (counts.FAIL_TO_PASS ? `；目标测试通过 ${counts.FAIL_TO_PASS.success}/${counts.FAIL_TO_PASS.total}` : '')
+      + (counts.PASS_TO_PASS ? `；回归测试通过 ${counts.PASS_TO_PASS.success}/${counts.PASS_TO_PASS.total}` : '')
+      + (item.hard.status === 'not_evaluated' ? '。没有官方硬分，不能视为失败0分。' : '。具体原始证据可展开查看。');
+    const translated = translations.get(item.instance_id);
+    $('translation').hidden = !translated;
+    $('translation-title').textContent = translated ? translated.title_zh : '';
+    $('issue-zh').textContent = translated ? translated.problem_statement_zh : '';
+    $('original-issue').open = !translated;
     $('issue').textContent = item.task.problem_statement; $('sources').textContent = JSON.stringify(item.sources, null, 2);
     $('logs').replaceChildren(); item.official_logs.forEach(log => { const a = el('a', log.name); a.href = log.href; a.target = '_blank'; a.rel = 'noopener'; $('logs').append(a); });
     $('eventfilter').value = ''; renderEvents();

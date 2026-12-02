@@ -1,4 +1,4 @@
-"""Pinned SDK rendering boundary. The source here is the SDK-rendered view, not PTY bytes."""
+"""锁定的 SDK 渲染边界；此处来源是 SDK 渲染视图，不是 PTY 字节。"""
 import hashlib
 from functools import wraps
 
@@ -9,7 +9,7 @@ def project(text, limit):
         return text, None
     digest = hashlib.sha256(raw).hexdigest()
 
-    # Reserve the worst-case marker length before splitting on code point boundaries.
+    # 先预留标记的最坏情况长度，再按码点边界切分。
     def marker(start, end):
         return (
             f'\n[terminal view: omitted SDK-rendered UTF-8 bytes [{start},{end}) '
@@ -36,7 +36,7 @@ def wrap_message(original, limit):
         if event.tool_name != 'terminal':
             return message
         if any(not isinstance(part, TextContent) for part in message.content):
-            raise ValueError('Unsupported terminal content at model boundary')
+            raise ValueError('模型边界处的终端内容不受支持')
         rendered = '\n'.join(part.text for part in message.content)
         view, gap = project(rendered, limit)
         if gap is None:

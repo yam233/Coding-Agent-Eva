@@ -75,7 +75,7 @@ class BuildTests(unittest.TestCase):
                 validate_source(root, {'files_sha256': {'part': '0'*64}})
 
     def test_protected_output_and_version_paths_rejected_before_source_read(self):
-        # A temporary ROOT keeps this negative test from ever touching real mother data.
+        # 使用临时 ROOT，确保此反向测试不会触及真实母库数据。
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for folder in ('data/raw', 'data/processed/smoke-v1'):
@@ -84,9 +84,9 @@ class BuildTests(unittest.TestCase):
                 existing = protected / 'manifest.json'
                 existing.write_text('ORIGINAL')
                 with patch('harness.datasets.prepare_layered.ROOT', root):
-                    with self.assertRaisesRegex(ValueError, 'protected'):
+                    with self.assertRaisesRegex(ValueError, '受保护'):
                         build(root / 'new-output', existing)
-                    with self.assertRaisesRegex(ValueError, 'protected'):
+                    with self.assertRaisesRegex(ValueError, '受保护'):
                         build(protected / 'nested-output', root / 'VERSION.md')
                 self.assertEqual(existing.read_text(), 'ORIGINAL')
                 self.assertFalse((root / 'new-output').exists())

@@ -11,7 +11,7 @@ import unittest
 class LongContextFixtureTests(unittest.TestCase):
     def cases(self):
         self.assertIsNotNone(importlib.util.find_spec('harness.specialty.specialty_long_context'),
-                             'long-context fixture generator is missing')
+                             '缺少长上下文用例生成器')
         return importlib.import_module('harness.specialty.specialty_long_context').long_context_cases()
 
     def run_oracle(self, case, replacements):

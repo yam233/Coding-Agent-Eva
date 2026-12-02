@@ -1,0 +1,12 @@
+{
+  "version": "gold30-execution-policy-v2",
+  "model_request_max_attempts": 1,
+  "model_request_budget_seconds": 115,
+  "agent_timeout_seconds": 300,
+  "idle_timeout_seconds": 300,
+  "image_prepare_timeout_seconds": 600,
+  "evaluation_timeout_seconds": 600,
+  "proxy_url": "http://127.0.0.1:7890",
+  "apt_mirror": "https://mirrors.aliyun.com/ubuntu/",
+  "first_instances": ["scikit-learn__scikit-learn-15535"]
+}

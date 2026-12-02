@@ -1,4 +1,4 @@
-"""Export a bounded, allowlisted source archive from one owned task container."""
+"""从本任务拥有的容器导出受大小限制且仅含白名单内容的源归档。"""
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -18,6 +18,16 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def rejected_terminal_action_ids(events):
+    """仅豁免完整有效轨迹中由 SDK 严格确认的终端参数拒绝。"""
+    from harness.common.trace_evidence import analyze_trace
+    if not analyze_trace(events)['integrity']['structurally_valid']:
+        return set()
+    return {event['id'] for event in events
+            if event.get('kind') == 'ActionEvent' and event.get('tool_name') == 'terminal'
+            and 'action' in event and event['action'] is None}
+
+
 def check_ready(container_id, policy):
     raw = subprocess.check_output(['docker', 'exec', container_id, 'cat', SOURCE + '/ready.json'], timeout=5)
     ready = json.loads(raw)
@@ -27,16 +37,16 @@ def check_ready(container_id, policy):
         or ready.get('policy') != policy
         or ready.get('preflight') != 'tmux-source-and-render-passed'
     ):
-        raise RuntimeError('Prepared terminal extension differs from the checked runtime')
+        raise RuntimeError('准备好的终端扩展与已检查的运行时不一致')
     return ready
 
 
 def source_manifest():
     return {
         'version': POLICY['version'],
-        'scope': 'merged tmux PTY per pane, including echoes and prompts',
-        'completeness_scope': 'from attachment after shell setup through the observed export fence',
-        'action_mapping': 'pane association; concurrent and background output can share a stream',
+        'scope': '按窗格合并的 tmux PTY，包含回显和提示符',
+        'completeness_scope': 'shell 设置完成后的接入点至已观察到的导出边界',
+        'action_mapping': '按窗格关联；并发与后台输出可能共享数据流',
         'model_visible': False,
         'storage': 'prefix',
         'bytes_per_pane': POLICY['source_bytes_per_pane'],
@@ -64,8 +74,8 @@ def export_pane(output, name, raw, status, secrets, stopped):
         and bool(re.fullmatch('[a-f0-9]{64}', source_hash))
         and (omitted or digest(raw) == source_hash)
     )
-    # Replace in bytes to preserve ANSI, invalid UTF-8 and original offsets.
-    # Mask a cut-off secret prefix as well when the stored prefix is incomplete.
+    # 按字节替换以保留 ANSI、无效 UTF-8 及原始偏移。
+    # 存储前缀不完整时，也掩盖被截断的密钥前缀。
     complete = bool(stopped and valid and final and status.get('fenced') is True and not omitted)
     clean = bytearray(raw)
     for value in {secret.encode() for secret in secrets if secret}:
@@ -131,10 +141,10 @@ def archive_source(container_id, output, secrets, stopped):
         with tarfile.open(fileobj=proc.stdout, mode='r|') as stream:
             for i, entry in enumerate(stream):
                 if i > 6 * POLICY['source_max_panes'] + 6:
-                    raise ValueError('Too many source archive entries')
+                    raise ValueError('源归档条目过多')
                 parts = PurePosixPath(entry.name).parts
                 if not parts or parts[0] != SOURCE.rsplit('/', 1)[1] or '..' in parts:
-                    raise ValueError('Unexpected source archive member')
+                    raise ValueError('源归档成员不符合预期')
                 if entry.isdir():
                     continue
                 key = '/'.join(parts[1:])
@@ -143,7 +153,7 @@ def archive_source(container_id, output, secrets, stopped):
                     or not re.fullmatch(r'pane-[0-9]{4}', parts[1])
                     or not 1 <= int(parts[1][5:]) <= POLICY['source_max_panes']
                 ):
-                    raise ValueError('Invalid source pane index')
+                    raise ValueError('来源窗格索引无效')
                 if key == 'actions.jsonl':
                     cap = POLICY['source_max_actions'] * 3400
                 elif key == 'ready.json' or re.fullmatch(r'pane-[0-9]{4}/(state|pane).json', key):
@@ -151,9 +161,9 @@ def archive_source(container_id, output, secrets, stopped):
                 elif re.fullmatch(r'pane-[0-9]{4}/stream\.pty', key):
                     cap = POLICY['source_bytes_per_pane']
                 else:
-                    raise ValueError('Unexpected source archive member')
+                    raise ValueError('源归档成员不符合预期')
                 if not entry.isfile() or not 0 <= entry.size <= cap or key in files:
-                    raise ValueError('Invalid source archive member')
+                    raise ValueError('源归档成员无效')
                 files[key] = stream.extractfile(entry).read()
     except (OSError, tarfile.TarError, ValueError) as exc:
         result['omissions'].append('partial_archive:' + type(exc).__name__)
@@ -164,7 +174,7 @@ def archive_source(container_id, output, secrets, stopped):
         timer.cancel()
     names = sorted({key.split('/')[0] for key in files if key.startswith('pane-')})
     if len(names) > POLICY['source_max_panes']:
-        raise ValueError('Source pane count exceeds configured limit')
+        raise ValueError('来源窗格数超出配置上限')
     for name in names:
         try:
             raw = files[name + '/stream.pty']
@@ -181,7 +191,7 @@ def archive_source(container_id, output, secrets, stopped):
                 or any(not isinstance(v, str) or not v or len(v.encode()) > 256 for v in action.values())
                 or len(result['actions']) >= POLICY['source_max_actions']
             ):
-                raise ValueError('Invalid action index')
+                raise ValueError('动作索引无效')
             result['actions'].append(action)
         except (ValueError, TypeError, AttributeError):
             result['omissions'].append('invalid_action_index')

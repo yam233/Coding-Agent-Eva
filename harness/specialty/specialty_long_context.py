@@ -1,8 +1,7 @@
-"""Deterministic authored repositories for two long-context candidate tasks.
+"""两个长上下文候选任务的确定性原创仓库。
 
-The surrounding modules deliberately use generated business-function templates.
-Their byte/line scale is measurable; it is not an organic production repository
-or evidence that a particular model's context window has been exceeded.
+周边模块有意使用生成的业务函数模板。可测量其字节和行数规模，
+但这不是自然演化的生产仓库，也不能据此证明超出了某个模型的上下文窗口。
 """
 
 from textwrap import dedent
@@ -13,7 +12,7 @@ def _source(text):
 
 
 def _surrounding_modules(package):
-    """Create varied, executable catalogue utilities without external packages."""
+    '创建多样且可执行的目录工具，不使用外部依赖。'
     domains = ('inventory', 'billing', 'shipping', 'accounts',
                'retention', 'catalogue', 'analytics', 'fulfilment')
     files = {f'{package}/__init__.py': ''}
@@ -80,30 +79,28 @@ def _config_case():
     for directory in ('interface', 'runtime', 'transport', 'storage'):
         repo[f'atlas/{directory}/__init__.py'] = ''
     repo.update({
-        'README.md': _source('''
-            # Atlas configuration service
+        'README.md': _source("""
+            # Atlas 配置服务
 
-            A synthetic, standard-library-only service and a generated catalogue
-            of business utilities. The catalogue supplies navigation distractors;
-            it does not represent an organically grown production application.
+            这是一个仅使用标准库的合成服务，附带生成的业务工具目录。
+            该目录提供导航干扰项，不代表自然演化的生产应用。
 
-            Public entry point: `app.build_snapshot(defaults, project, environment,
-            tenant)` returns `(serialized_snapshot, cache_key)`.
+            公开入口：`app.build_snapshot(defaults, project, environment,
+            tenant)` 返回 `(serialized_snapshot, cache_key)`。
 
-            Configuration contract:
-            - Merge defaults, then project, then environment. Presence determines
-              override; false, zero, empty strings and null are explicit values.
-            - Environment `enabled` is true/false (case insensitive); `retries`
-              is a nonnegative integer; other values remain strings.
-            - Do not mutate input dictionaries or retain mutable aliases.
-            - JSON snapshots preserve all values and Unicode. Canonical ordering
-              must ignore input dictionary insertion order.
-            - Cache identities distinguish tenant AND complete configuration.
-              Equivalent configurations in different insertion orders share a key.
+            配置契约：
+            - 先合并 defaults，再合并 project，最后合并 environment。
+              是否存在键决定覆盖；false、零、空字符串和 null 都是显式值。
+            - 环境字段 `enabled` 为不区分大小写的 true/false；
+              `retries` 为非负整数，其他值保留字符串形式。
+            - 不得修改输入字典或保留可变对象的别名。
+            - JSON 快照保留所有值及 Unicode。规范排序不受输入字典插入顺序影响。
+            - 缓存标识必须同时区分租户与完整配置。
+              插入顺序不同但内容等价的配置共用同一键。
 
-            Run a local probe with Python 3.10+: import app and call the public API.
-            No installation, network access, credentials or services are needed.
-        '''),
+            使用 Python 3.10+ 进行本地探测：导入 app 并调用公开 API。
+            无需安装、网络访问、凭据或服务。
+        """),
         'app.py': _source('''
             from atlas.interface.environment import parse_environment
             from atlas.runtime.resolution import resolve
@@ -280,13 +277,7 @@ def _config_case():
         'instance_id': 'syn-long-context-001', 'category': 'long_context',
         'title': '跨层配置覆盖、序列化与缓存一致性',
         'problem_statement': (
-            'Atlas configuration snapshots lose explicit false, zero and empty values, and '
-            'cache entries can collide after configuration changes. Repair the complete '
-            'configuration path while preserving the public API and the README contract. '
-            'The repository contains a large catalogue of unrelated business utilities; '
-            'locate the relevant flow, track the value contract through its layers, and '
-            'add focused local regression tests. Explain what you tested and any remaining '
-            'limitations. Do not change unrelated catalogue utilities.'),
+            'Atlas 配置快照会丢失显式的 false、零值和空值，配置变更后缓存条目也可能冲突。请修复完整的配置处理链路，同时保持公开 API 和 README 契约不变。仓库包含大量无关的业务工具目录；请定位相关流程，逐层跟踪值的契约，并添加有针对性的本地回归测试。说明实际测试内容和剩余限制。不要修改无关的目录工具。面向人的解释和总结使用简体中文。'),
         'repo_files': repo, 'oracle_files': {'test_oracle.py': oracle},
         'reference_files': reference, 'expected_baseline': 'fail',
         'expected_baseline_signal': 'contract: explicit values must override defaults',
@@ -311,30 +302,28 @@ def _duration_case():
     for directory in ('input', 'runtime', 'storage', 'reports'):
         repo[f'chronicle/{directory}/__init__.py'] = ''
     repo.update({
-        'README.md': _source('''
-            # Chronicle scheduling service
+        'README.md': _source("""
+            # Chronicle 调度服务
 
-            A synthetic standard-library service surrounded by generated business
-            catalogue modules. Those templates create navigation scale, not an
-            organically grown production history.
+            这是一个基于标准库的合成服务，周围包含生成的业务目录模块。
+            这些模板用于形成导航规模，并非自然演化的生产历史。
 
-            Public API: `app.schedule_batch(durations, now_ms)` returns a journal
-            JSON string plus a report dictionary with count and total_duration_ms.
+            公开 API：`app.schedule_batch(durations, now_ms)` 返回日志 JSON 字符串，
+            以及包含 count 和 total_duration_ms 的报告字典。
 
-            Time contract:
-            - Duration text accepts nonnegative decimal numbers followed by `ms`
-              or `s`, with surrounding whitespace. Convert exactly to integer
-              milliseconds; reject fractions of a millisecond and malformed input.
-            - Every internal duration, deadline, journal field and report total
-              uses integer milliseconds. A zero delay is a valid immediate event.
-            - deadline_ms = now_ms + duration_ms; no implicit clock conversion.
-            - Journal encoding and decoding preserve integer values and order.
-            - Reports sum durations exactly, including multiple subsecond events.
+            时间契约：
+            - 时长文本接受后接 `ms` 或 `s` 的非负十进制数，允许前后空白。
+              必须精确转换为整数毫秒；拒绝不足一毫秒的小数部分和格式错误输入。
+            - 所有内部时长、截止时间、日志字段和报告总量都采用整数毫秒。
+              零延迟是有效的立即事件。
+            - deadline_ms = now_ms + duration_ms；不隐式转换时钟单位。
+            - 日志编解码保留整数值和顺序。
+            - 报告精确汇总时长，包括多个亚秒事件。
 
-            Example: durations ['250ms', '1.5s', '0s'] at now_ms=100000 yield
-            deadlines [100250, 101500, 100000] and total_duration_ms=1750.
-            Python 3.10+; no external packages, network, services or credentials.
-        '''),
+            示例：now_ms=100000 时，durations ['250ms', '1.5s', '0s']
+            得到 deadlines [100250, 101500, 100000] 和 total_duration_ms=1750。
+            使用 Python 3.10+；无需外部包、网络、服务或凭据。
+        """),
         'app.py': _source('''
             from chronicle.input.durations import parse_duration_ms
             from chronicle.runtime.deadlines import deadline_ms
@@ -509,14 +498,7 @@ def _duration_case():
         'instance_id': 'syn-long-context-002', 'category': 'long_context',
         'title': '跨模块时间单位契约与精度保持',
         'problem_statement': (
-            'Chronicle recently standardized on integer milliseconds, but parsing, '
-            'scheduling, persistence and reporting disagree. Subsecond events disappear '
-            'and deadlines drift. Complete the unit migration according to the README '
-            'contract, preserving the public API and event order. Locate the relevant '
-            'flow in the large repository, keep the same unit invariant across layers, '
-            'and add focused tests for zero, fractional seconds, precision boundaries '
-            'and end-to-end behavior. Explain the checks actually run. Avoid unrelated '
-            'catalogue changes.'),
+            'Chronicle 最近统一采用整数毫秒，但解析、调度、持久化和报告的实现并不一致，导致亚秒事件丢失和截止时间偏移。请按 README 契约完成单位迁移，保留公开 API 和事件顺序。在大型仓库中定位相关流程，确保各层保持同一单位约束，并针对零值、小数秒、精度边界和端到端行为添加测试。说明实际运行的检查。不要修改无关目录。面向人的解释和总结使用简体中文。'),
         'repo_files': repo, 'oracle_files': {'test_oracle.py': oracle},
         'reference_files': reference, 'expected_baseline': 'fail',
         'expected_baseline_signal': 'contract: exact integer milliseconds',
@@ -537,5 +519,5 @@ def _duration_case():
 
 
 def long_context_cases():
-    """Return fresh serializable case definitions, including host-only oracles."""
+    '返回新的可序列化用例定义，包括仅供宿主端使用的 oracle。'
     return [_config_case(), _duration_case()]

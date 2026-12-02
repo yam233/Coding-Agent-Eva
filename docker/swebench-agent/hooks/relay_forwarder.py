@@ -1,4 +1,4 @@
-"""Two fixed TCP destinations; no destination selection by the client."""
+"""仅有两个固定 TCP 目的地址；客户端不能选择目的地址。"""
 import asyncio
 import os
 import socket
@@ -30,7 +30,7 @@ async def forward(reader, writer, host, port):
 
 async def main():
     inside = socket.gethostbyname('eval-relay')
-    # UDP connect selects the route without sending a packet.
+    # UDP connect 只选择路由，不发送数据包。
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
         route.connect(('host.docker.internal', int(os.environ['RELAY_PORT'])))
         outside = route.getsockname()[0]

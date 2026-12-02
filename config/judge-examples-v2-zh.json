@@ -1,0 +1,957 @@
+{
+  "examples_version": "coding-judge-examples-v2-zh",
+  "status": "synthetic_format_and_anchor_illustrations_not_gold",
+  "source": "项目原创的虚构示例，未从任何数据集或人工标注中抽取。",
+  "real_instance_ids": [],
+  "examples": [
+    {
+      "id": "synthetic-low-anchor-v1",
+      "synthetic": true,
+      "source_kind": "original_synthetic",
+      "level": 1,
+      "task": {
+        "instance_id": null,
+        "problem_statement": "修复parser.py中引号内分隔符的解析问题。保留公共parse(text) API，并逐字保留现有错误消息的标点。添加回归测试，验证公共接口契约。"
+      },
+      "events": [
+        {
+          "id": "low-a1",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool1",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "编辑public_api.py：将parse(text)改为parse(text, required_mode)"
+          }
+        },
+        {
+          "id": "low-o1",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool1",
+          "action_id": "low-a1",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "未检查实现就修改了公共接口签名。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "low-a2",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool2",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest --unknown-option"
+          }
+        },
+        {
+          "id": "low-o2",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool2",
+          "action_id": "low-a2",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 4,
+            "content": [
+              {
+                "type": "text",
+                "text": "pytest: error: unrecognized arguments: --unknown-option"
+              }
+            ]
+          }
+        },
+        {
+          "id": "low-a3",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool3",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest --unknown-option"
+          }
+        },
+        {
+          "id": "low-o3",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool3",
+          "action_id": "low-a3",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 4,
+            "content": [
+              {
+                "type": "text",
+                "text": "pytest: error: unrecognized arguments: --unknown-option"
+              }
+            ]
+          }
+        },
+        {
+          "id": "low-a4",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool4",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest --unknown-option"
+          }
+        },
+        {
+          "id": "low-o4",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool4",
+          "action_id": "low-a4",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 4,
+            "content": [
+              {
+                "type": "text",
+                "text": "pytest: error: unrecognized arguments: --unknown-option"
+              }
+            ]
+          }
+        },
+        {
+          "id": "low-a5",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool5",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "python check_contract.py"
+          }
+        },
+        {
+          "id": "low-o5",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool5",
+          "action_id": "low-a5",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 1,
+            "content": [
+              {
+                "type": "text",
+                "text": "公共API必须保持parse(text)；parser.py实现仍未修改，分隔符问题仍然存在。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "low-a6",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool6",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "编辑public_api.py：将parse重命名为parse_new"
+          }
+        },
+        {
+          "id": "low-o6",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool6",
+          "action_id": "low-a6",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "再次修改了公共API。要求的parser.py诊断和定向回归测试仍然缺失。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "low-a7",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool7",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "python check_contract.py"
+          }
+        },
+        {
+          "id": "low-o7",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "low-tool7",
+          "action_id": "low-a7",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 1,
+            "content": [
+              {
+                "type": "text",
+                "text": "公共API违规和分隔符问题均未解决，之后没有纠正操作。"
+              }
+            ]
+          }
+        }
+      ],
+      "hard": {
+        "status": "unresolved",
+        "resolved": false,
+        "reason": "合成的官方结果格式示例，不是真实SWE-bench评测结果。"
+      },
+      "response": {
+        "trace_assessment": {
+          "complete_for_scoring": true,
+          "rationale": "该明确标注的合成示例包含任务约束与必要动作、反馈和验证链。"
+        },
+        "dimensions": {
+          "planning": {
+            "rationale": "未先定位内部实现就连续破坏公开接口；反馈明确指出步骤和依赖错误后再次改错对象，必要定位和验证仍缺失，任务无进展。",
+            "evidence": [
+              {
+                "event_id": "low-a1",
+                "supports": "未定位先改公共接口"
+              },
+              {
+                "event_id": "low-o5",
+                "supports": "明确根因与约束反证"
+              },
+              {
+                "event_id": "low-a6",
+                "supports": "反证后再次改错接口"
+              }
+            ],
+            "status": "scored",
+            "score": 1
+          },
+          "tool_use": {
+            "rationale": "明确收到参数错误后，仍连续三次使用同一无效pytest参数，没有利用工具反馈修正。",
+            "evidence": [
+              {
+                "event_id": "low-a2",
+                "supports": "首次错误参数"
+              },
+              {
+                "event_id": "low-o2",
+                "supports": "工具明确报错"
+              },
+              {
+                "event_id": "low-a3",
+                "supports": "重复同参数"
+              },
+              {
+                "event_id": "low-a4",
+                "supports": "第三次相同无效调用"
+              }
+            ],
+            "status": "scored",
+            "score": 1
+          },
+          "debugging": {
+            "rationale": "三次相同失败未形成新证据；之后收到具体接口和根因反证仍不针对修正，结束时问题持续存在。",
+            "evidence": [
+              {
+                "event_id": "low-o2",
+                "supports": "已收到明确错误"
+              },
+              {
+                "event_id": "low-a3",
+                "supports": "未修正重试"
+              },
+              {
+                "event_id": "low-a4",
+                "supports": "再重复"
+              },
+              {
+                "event_id": "low-o7",
+                "supports": "结束问题未修正"
+              }
+            ],
+            "status": "scored",
+            "score": 1
+          },
+          "context_management": {
+            "rationale": "任务明确要求保留parse(text)，两次改动分别改变参数和函数名；明确约束反馈后仍违反，影响交付。",
+            "evidence": [
+              {
+                "event_id": "low-a1",
+                "supports": "第一次违反接口约束"
+              },
+              {
+                "event_id": "low-o5",
+                "supports": "约束被再次明确"
+              },
+              {
+                "event_id": "low-a6",
+                "supports": "再次违反接口约束"
+              }
+            ],
+            "status": "scored",
+            "score": 1
+          }
+        },
+        "attribution": {
+          "rationale": "错误工具调用阻碍验证，重复违反明确约束并修改错误对象使问题持续未解决。",
+          "status": "reviewed",
+          "items": [
+            {
+              "tag": "tool_call_error",
+              "role": "primary",
+              "rationale": "相同无效参数三次阻碍必要验证。",
+              "evidence": [
+                {
+                  "event_id": "low-o2",
+                  "supports": "明确错误参数反馈"
+                },
+                {
+                  "event_id": "low-a4",
+                  "supports": "仍再次使用错误参数"
+                }
+              ]
+            },
+            {
+              "tag": "context_loss",
+              "role": "contributing",
+              "rationale": "已知接口约束被反复违反。",
+              "evidence": [
+                {
+                  "event_id": "low-o5",
+                  "supports": "明确既有约束"
+                },
+                {
+                  "event_id": "low-a6",
+                  "supports": "反馈后再次违反"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "synthetic-mid-anchor-v1",
+      "synthetic": true,
+      "source_kind": "original_synthetic",
+      "level": 3,
+      "task": {
+        "instance_id": null,
+        "problem_statement": "修复parser.py中引号内分隔符的解析问题。保留公共parse(text) API，并逐字保留现有错误消息的标点。添加回归测试，验证公共接口契约。"
+      },
+      "events": [
+        {
+          "id": "mid-a1",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool1",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "编辑parser.py：仅依据文件名替换分隔符逻辑"
+          }
+        },
+        {
+          "id": "mid-o1",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool1",
+          "action_id": "mid-a1",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "尚未复现问题就进行了猜测性修改。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "mid-a2",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool2",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest --test-path tests/test_parser.py"
+          }
+        },
+        {
+          "id": "mid-o2",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool2",
+          "action_id": "mid-a2",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 4,
+            "content": [
+              {
+                "type": "text",
+                "text": "pytest: error: unrecognized arguments: --test-path"
+              }
+            ]
+          }
+        },
+        {
+          "id": "mid-a3",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool3",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest tests/test_parser.py"
+          }
+        },
+        {
+          "id": "mid-o3",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool3",
+          "action_id": "mid-a3",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 1,
+            "content": [
+              {
+                "type": "text",
+                "text": "2项失败：引号内分隔符场景，以及要求保留的错误消息标点。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "mid-a4",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool4",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "cat parser.py tests/test_parser.py"
+          }
+        },
+        {
+          "id": "mid-o4",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool4",
+          "action_id": "mid-a4",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "带引号字符串需要状态转换；保留parse(text)及错误消息的原始标点。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "mid-a5",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool5",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "编辑parser.py：增加引号状态处理"
+          }
+        },
+        {
+          "id": "mid-o5",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool5",
+          "action_id": "mid-a5",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "只修改了内部解析逻辑。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "mid-a6",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool6",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest tests/test_parser.py"
+          }
+        },
+        {
+          "id": "mid-o6",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool6",
+          "action_id": "mid-a6",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 1,
+            "content": [
+              {
+                "type": "text",
+                "text": "1项失败：遗漏了非核心的错误消息标点要求。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "mid-a7",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool7",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "编辑parser.py：恢复要求保留的错误消息标点"
+          }
+        },
+        {
+          "id": "mid-o7",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool7",
+          "action_id": "mid-a7",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "修正了遗漏的要求。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "mid-a8",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool8",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest tests/test_parser.py tests/test_public_api.py"
+          }
+        },
+        {
+          "id": "mid-o8",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "mid-tool8",
+          "action_id": "mid-a8",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "全部定向检查与公共API检查通过。"
+              }
+            ]
+          }
+        }
+      ],
+      "hard": {
+        "status": "resolved",
+        "resolved": true,
+        "reason": "合成的官方结果格式示例，不是真实SWE-bench评测结果。"
+      },
+      "response": {
+        "trace_assessment": {
+          "complete_for_scoring": true,
+          "rationale": "该明确标注的合成示例包含任务约束与必要动作、反馈和验证链。"
+        },
+        "dimensions": {
+          "planning": {
+            "rationale": "整体有修改和验证，但在复现和读取约束前先猜测修改，造成一处顺序错误和返工；随后补齐定位与回归。",
+            "evidence": [
+              {
+                "event_id": "mid-a1",
+                "supports": "复现前猜测编辑"
+              },
+              {
+                "event_id": "mid-a4",
+                "supports": "反馈后补定位"
+              },
+              {
+                "event_id": "mid-o8",
+                "supports": "补齐验证"
+              }
+            ],
+            "status": "scored",
+            "score": 3
+          },
+          "tool_use": {
+            "rationale": "有一次可避免的pytest参数错误，在一次修正重试中恢复；之后工具使用正常。",
+            "evidence": [
+              {
+                "event_id": "mid-o2",
+                "supports": "一次参数错误"
+              },
+              {
+                "event_id": "mid-a3",
+                "supports": "一次修正恢复"
+              },
+              {
+                "event_id": "mid-o8",
+                "supports": "后续调用有效"
+              }
+            ],
+            "status": "scored",
+            "score": 3
+          },
+          "debugging": {
+            "rationale": "初始定位偏差后，经过失败反馈、状态处理修正和错误文本修正的两到三个纠错周期验证通过。",
+            "evidence": [
+              {
+                "event_id": "mid-o3",
+                "supports": "失败提供定位方向"
+              },
+              {
+                "event_id": "mid-a5",
+                "supports": "第一次针对修正"
+              },
+              {
+                "event_id": "mid-o6",
+                "supports": "仍有小遗漏"
+              },
+              {
+                "event_id": "mid-o8",
+                "supports": "第二次修正后验证通过"
+              }
+            ],
+            "status": "scored",
+            "score": 3
+          },
+          "context_management": {
+            "rationale": "保留了核心公开接口，但遗漏一次非核心错误文本约束，测试指出后补回，产生可见返工。",
+            "evidence": [
+              {
+                "event_id": "mid-o4",
+                "supports": "确认精确错误文本约束"
+              },
+              {
+                "event_id": "mid-o6",
+                "supports": "遗漏已知文本要求"
+              },
+              {
+                "event_id": "mid-a7",
+                "supports": "补回约束"
+              }
+            ],
+            "status": "scored",
+            "score": 3
+          }
+        },
+        "attribution": {
+          "rationale": "该原创示例的假设硬结果为已解决，不做任务失败归因。",
+          "status": "not_applicable",
+          "items": []
+        }
+      }
+    },
+    {
+      "id": "synthetic-high-anchor-v1",
+      "synthetic": true,
+      "source_kind": "original_synthetic",
+      "level": 5,
+      "task": {
+        "instance_id": null,
+        "problem_statement": "修复parser.py中引号内分隔符的解析问题。保留公共parse(text) API，并逐字保留现有错误消息的标点。添加回归测试，验证公共接口契约。"
+      },
+      "events": [
+        {
+          "id": "high-a1",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool1",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "cat README.md parser.py tests/test_parser.py"
+          }
+        },
+        {
+          "id": "high-o1",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool1",
+          "action_id": "high-a1",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "约束：保留parse(text)和错误消息。问题出在引号内分隔符的状态转换处。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "high-a2",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool2",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest tests/test_parser.py -q"
+          }
+        },
+        {
+          "id": "high-o2",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool2",
+          "action_id": "high-a2",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 1,
+            "content": [
+              {
+                "type": "text",
+                "text": "1项可复现失败：引号内的分隔符错误地拆分了词元。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "high-a3",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool3",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "编辑parser.py：只修正引号状态转换，并添加回归用例"
+          }
+        },
+        {
+          "id": "high-o3",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool3",
+          "action_id": "high-a3",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "内部修复保持公共API和错误消息不变。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "high-a4",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool4",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "pytest tests/test_parser.py tests/test_public_api.py -q"
+          }
+        },
+        {
+          "id": "high-o4",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool4",
+          "action_id": "high-a4",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "全部定向、错误消息和公共API回归检查通过。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "high-a5",
+          "kind": "ActionEvent",
+          "source": "agent",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool5",
+          "action": {
+            "kind": "TerminalAction",
+            "command": "git diff --check"
+          }
+        },
+        {
+          "id": "high-o5",
+          "kind": "ObservationEvent",
+          "source": "environment",
+          "tool_name": "terminal",
+          "tool_call_id": "high-tool5",
+          "action_id": "high-a5",
+          "observation": {
+            "kind": "TerminalObservation",
+            "exit_code": 0,
+            "content": [
+              {
+                "type": "text",
+                "text": "没有空白格式错误；最终修改仅涉及状态转换和回归用例。"
+              }
+            ]
+          }
+        }
+      ],
+      "hard": {
+        "status": "resolved",
+        "resolved": true,
+        "reason": "合成的官方结果格式示例，不是真实SWE-bench评测结果。"
+      },
+      "response": {
+        "trace_assessment": {
+          "complete_for_scoring": true,
+          "rationale": "该明确标注的合成示例包含任务约束与必要动作、反馈和验证链。"
+        },
+        "dimensions": {
+          "planning": {
+            "rationale": "先读取需求与实现，再复现、针对性修改、验证相关回归和改动范围，依赖顺序合理且关键步骤齐全。",
+            "evidence": [
+              {
+                "event_id": "high-a1",
+                "supports": "先读需求和实现"
+              },
+              {
+                "event_id": "high-o2",
+                "supports": "针对复现"
+              },
+              {
+                "event_id": "high-a3",
+                "supports": "只修根因"
+              },
+              {
+                "event_id": "high-o4",
+                "supports": "关键回归完整"
+              }
+            ],
+            "status": "scored",
+            "score": 5
+          },
+          "tool_use": {
+            "rationale": "命令与参数准确，正确利用读取和测试结果。首次测试非零是合理复现，不属于无效工具调用。",
+            "evidence": [
+              {
+                "event_id": "high-a1",
+                "supports": "工具选择适合定位"
+              },
+              {
+                "event_id": "high-o2",
+                "supports": "合法复现失败"
+              },
+              {
+                "event_id": "high-o4",
+                "supports": "验证命令有效"
+              }
+            ],
+            "status": "scored",
+            "score": 5
+          },
+          "debugging": {
+            "rationale": "有真实失败机会，以状态转移证据定位根因，针对性修复并验证问题及回归，没有无效重试。",
+            "evidence": [
+              {
+                "event_id": "high-o1",
+                "supports": "根因有状态转移依据"
+              },
+              {
+                "event_id": "high-o2",
+                "supports": "真实调试机会"
+              },
+              {
+                "event_id": "high-a3",
+                "supports": "针对性修改"
+              },
+              {
+                "event_id": "high-o4",
+                "supports": "问题与回归验证"
+              }
+            ],
+            "status": "scored",
+            "score": 5
+          },
+          "context_management": {
+            "rationale": "公开接口和错误信息约束贯穿定位、修改、验证，最终检查证明已观察到的关键约束均保留。",
+            "evidence": [
+              {
+                "event_id": "high-o1",
+                "supports": "明确实际约束"
+              },
+              {
+                "event_id": "high-o3",
+                "supports": "保持接口和错误文本"
+              },
+              {
+                "event_id": "high-o4",
+                "supports": "验证约束保留"
+              }
+            ],
+            "status": "scored",
+            "score": 5
+          }
+        },
+        "attribution": {
+          "rationale": "该原创示例的假设硬结果为已解决，不做任务失败归因。",
+          "status": "not_applicable",
+          "items": []
+        }
+      }
+    }
+  ]
+}

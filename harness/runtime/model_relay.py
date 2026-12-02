@@ -1,8 +1,7 @@
-"""Per-run, bounded transport retries for non-streaming OpenCode requests.
+"""为每次运行的非流式 OpenCode 请求提供有界传输重试。
 
-The SDK keeps its own retries disabled. This relay forwards identical request
-bytes, never edits model parameters, and records metadata rather than prompts,
-credentials or provider error bodies. No Agent tool action is replayed here.
+SDK 自身的重试保持关闭。转发器原样转发请求字节，不修改模型参数，
+仅记录元数据，不记录提示词、凭据或服务端错误正文。此处不重放任何 Agent 工具操作。
 """
 
 import asyncio
@@ -28,7 +27,7 @@ from harness.runtime.usage import BudgetExhausted, BudgetLedger, estimate_reques
 
 
 def _exception_metadata(error):
-    """Only exception types and symbolic low-level codes may leave this function."""
+    """此函数只允许输出异常类型和符号化的底层错误码。"""
     chain, seen = [], set()
     while error is not None and id(error) not in seen and len(chain) < 8:
         seen.add(id(error))
@@ -72,19 +71,19 @@ class ModelRelay:
         local_test = parsed.scheme == 'http' and parsed.hostname in ('127.0.0.1', 'localhost', '::1')
         if (not (production or local_test) or parsed.username or parsed.password
                 or parsed.query or parsed.fragment):
-            raise ValueError('Relay upstream must be the fixed OpenCode endpoint or a loopback test server')
+            raise ValueError('转发上游必须是固定的 OpenCode 端点或本地回环测试服务')
         if not isinstance(api_key, str) or not api_key or not isinstance(model_id, str) or not model_id:
-            raise ValueError('Relay requires an API key and model identity')
+            raise ValueError('转发需要 API 密钥和模型标识')
         if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
-            raise ValueError('Relay permits one to three total attempts')
+            raise ValueError('转发总尝试次数必须为一至三次')
         if (type(request_budget_seconds) not in (int, float)
                 or not math.isfinite(request_budget_seconds) or request_budget_seconds <= 0):
-            raise ValueError('Relay request budget must be finite and positive')
+            raise ValueError('转发请求预算必须为有限正数')
         if proxy_url is not None:
             proxy = urlsplit(proxy_url)
             if (proxy.scheme != 'http' or proxy.hostname not in ('127.0.0.1', 'localhost', '::1')
                     or proxy.username or proxy.password or proxy.query or proxy.fragment):
-                raise ValueError('Relay proxy must be an explicit local HTTP proxy without credentials')
+                raise ValueError('转发代理必须是明确指定且不含凭据的本地 HTTP 代理')
         self.upstream = upstream_base_url.rstrip('/') + '/chat/completions'
         self._api_key, self._model = api_key, model_id.removeprefix('openai/')
         self._output, self._proxy = Path(output), proxy_url
@@ -94,7 +93,7 @@ class ModelRelay:
         if terminal_policy is not None:
             validate_terminal_policy(terminal_policy)
             if self.ledger is None:
-                raise ValueError('Bounded terminal views require the resource ledger')
+                raise ValueError('有界终端视图需要资源账本')
         self.terminal_policy = terminal_policy
         self._view_hashes = set()
         self._terminal_view_error = None
@@ -138,13 +137,13 @@ class ModelRelay:
 
     @staticmethod
     def _error(status, diagnostic_id):
-        return status, json.dumps({'error': {'message': 'Model transport request failed; inspect local diagnostics',
+        return status, json.dumps({'error': {'message': '模型传输请求失败；请检查本地诊断记录',
                                            'diagnostic_id': diagnostic_id}}).encode()
 
     def _budget_failure(self, diagnostic_id):
         self._record('budget_exhausted', diagnostic_id=diagnostic_id, reason=self.ledger.exhausted_reason)
         return 403, json.dumps({'error': {'code': 'budget_exhausted', 'diagnostic_id': diagnostic_id,
-                                          'message': 'Run resource budget exhausted'}}).encode()
+                                          'message': '运行资源预算已耗尽'}}).encode()
 
     def _save_terminal_views(self, views, attempt_id):
         for ident, content in views:
@@ -277,7 +276,7 @@ class ModelRelay:
                   'http_reachable': False, 'upstream_status': None,
                   'authorization_sent': False, 'timeout_seconds': timeout_seconds}
         try:
-            # Credentials exist only in each model request's explicit headers.
+            # 凭据仅存在于各模型请求显式指定的请求头中。
             response = await asyncio.wait_for(self._client.head(self.upstream,
                 headers={'User-Agent': 'coding-agent-eval-harness/transport-probe'},
                 timeout=httpx.Timeout(timeout_seconds)), timeout_seconds)
@@ -292,14 +291,14 @@ class ModelRelay:
         return result
 
     def probe_connection(self, timeout_seconds=8):
-        """One unauthenticated HEAD; HTTP reachability does not validate the API key/model."""
+        """执行一次不带认证的 HEAD；HTTP 可达并不能验证 API 密钥或模型。"""
         if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not 0 < timeout_seconds <= 8):
-            raise ValueError('Connection probe budget must be positive and at most 8 seconds')
+            raise ValueError('连接探测预算必须为正数且不超过 8 秒')
         diagnostic_id = uuid.uuid4().hex
         with self._lock:
             if self._closing or self._client is None:
-                raise RuntimeError('Model transport connection probe is not available')
+                raise RuntimeError('模型传输连接探测不可用')
             future = asyncio.run_coroutine_threadsafe(self._probe(timeout_seconds, diagnostic_id), self._loop)
             self._pending.add(future)
         try:
@@ -311,7 +310,7 @@ class ModelRelay:
             with self._lock:
                 self._pending.discard(future)
         if not result['http_reachable']:
-            raise RuntimeError('Model transport connection probe failed; inspect local diagnostics') from None
+            raise RuntimeError('模型传输连接探测失败；请检查本地诊断记录') from None
         return result
 
     def __enter__(self):
@@ -409,7 +408,7 @@ class ModelRelay:
                         owner._pending.discard(future)
                 self.respond(*result)
 
-        # All model calls and the optional probe share this pool on one event loop.
+        # 全部模型调用和可选探测在同一个事件循环中共享此连接池。
         self._client = httpx.AsyncClient(proxy=self._proxy, trust_env=False, follow_redirects=False,
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=4,
                                keepalive_expiry=self.KEEPALIVE_SECONDS))
@@ -437,7 +436,7 @@ class ModelRelay:
         return self
 
     def stop_processing(self):
-        """Immediately reject new model calls and cancel every in-flight call."""
+        """立即拒绝新的模型调用，并取消全部正在进行的调用。"""
         with self._lock:
             self._closing = True
             pending = list(self._pending)

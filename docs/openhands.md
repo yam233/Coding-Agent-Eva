@@ -20,7 +20,7 @@ Pro 已配置，尚未执行真实 Agent 验证。安装及验证证据见 `conf
 | Agent Server | `ghcr.io/openhands/agent-server:1.64.1-python`，同时固定完整 SHA-256 digest |
 | 本机 Docker 平台 | `linux/arm64` |
 | 模型服务 | OpenCode Go |
-| Base URL | `https://opencode.ai/inference/go/openai/v1` |
+| 接口基础地址 | `https://opencode.ai/inference/go/openai/v1` |
 | 默认模型 | `openai/deepseek-v4.1-flash` |
 | 可选模型 | `openai/deepseek-v4-pro` |
 | 验证任务步数上限 | 8 |

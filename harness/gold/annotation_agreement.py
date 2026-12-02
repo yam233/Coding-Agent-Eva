@@ -1,9 +1,8 @@
-"""Pre-adjudication agreement for source-validated, independent rubric reviews.
+"""计算已验证来源的独立 Rubric 评审在仲裁前的一致性。
 
-This module checks review structure and paired identity, not whether cited events
-support a judgment or whether a human's independence declaration is truthful.
-The caller must validate reviews against their immutable source evidence first.
-No metric or agreement gate automatically promotes candidates to gold labels.
+本模块检查评审结构和配对标识，不判断引用事件是否支持结论，
+也不判断人工独立性声明是否真实。调用方必须先将评审与其不可变源证据核验。
+任何指标或一致性门槛都不会自动将候选标签升级为黄金标签。
 """
 
 from collections import Counter
@@ -18,17 +17,17 @@ HASH_FIELDS = ('run_sha256', 'events_sha256', 'rubric_sha256',
 
 
 def cohen_kappa(left, right, weights=None):
-    """Cohen's kappa on fixed ordinal labels 1..5, with undefined results as null.
+    """在固定的 1 至 5 分有序标签上计算 Cohen Kappa，未定义结果为 null。
 
-    Unweighted is the primary metric. Linear weighting uses |i-j| and is a
-    separately reported ordinal sensitivity metric, never a substitute gate.
+    主要指标为无权重 Kappa。线性加权采用 |i-j|，
+    作为单独报告的有序敏感性指标，不能替代验收门槛。
     """
     if weights not in (None, 'linear'):
-        raise ValueError('weights must be None or linear')
+        raise ValueError('weights 必须为 None 或 linear')
     if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
-        raise ValueError('Ratings must be equally sized lists')
+        raise ValueError('评分必须是长度相同的列表')
     if any(type(v) is not int or not 1 <= v <= 5 for v in left + right):
-        raise ValueError('Ratings must be integers from 1 to 5; missing values must be excluded explicitly')
+        raise ValueError('评分必须为 1 至 5 的整数，缺失值必须明确排除')
     matrix = [[0 for _ in range(5)] for _ in range(5)]
     for a, b in zip(left, right):
         matrix[a - 1][b - 1] += 1
@@ -57,109 +56,108 @@ def _text(value):
 
 def _evidence_shape(refs):
     if not isinstance(refs, list):
-        raise ValueError('Evidence must be a list')
+        raise ValueError('证据必须是列表')
     for ref in refs:
         if not isinstance(ref, dict) or not _text(ref.get('supports')):
-            raise ValueError('Evidence needs a support explanation')
+            raise ValueError('证据必须说明其支持的结论')
         if 'event_id' in ref:
             if not _text(ref['event_id']) or 'source' in ref:
-                raise ValueError('Invalid evidence event ID')
+                raise ValueError('证据事件 ID 无效')
         elif ref.get('source') not in ('run', 'hard') or not _text(ref.get('pointer')):
-            raise ValueError('Invalid typed evidence reference')
+            raise ValueError('带类型的证据引用无效')
 
 
 def _attribution_signature(value):
     if not isinstance(value, dict) or value.get('status') not in ('pending', 'reviewed', 'not_applicable'):
-        raise ValueError('Invalid attribution status')
+        raise ValueError('归因状态无效')
     items = value.get('items')
     if not isinstance(items, list):
-        raise ValueError('Attribution items must be a list')
+        raise ValueError('归因条目必须是列表')
     if value['status'] != 'reviewed':
         if items:
-            raise ValueError('Unreviewed attribution cannot contain final labels')
+            raise ValueError('未经复核的归因不能包含最终标签')
         if value['status'] == 'not_applicable' and not _text(value.get('rationale')):
-            raise ValueError('Not-applicable attribution requires a reason')
+            raise ValueError('不适用的归因必须提供原因')
         return {'status': value['status'], 'primary': None, 'contributing': []}
     if not _text(value.get('rationale')) or not items:
-        raise ValueError('Reviewed attribution needs a causal explanation')
+        raise ValueError('已复核归因必须提供因果说明')
     primary, contributing, tags = [], [], set()
     for item in items:
         if not isinstance(item, dict) or not _text(item.get('tag')) or item.get('role') not in ('primary', 'contributing'):
-            raise ValueError('Invalid attribution tag or role')
+            raise ValueError('归因标签或角色无效')
         if item['tag'] in tags or not _text(item.get('rationale')):
-            raise ValueError('Duplicate attribution tag or missing explanation')
+            raise ValueError('归因标签重复或缺少说明')
         tags.add(item['tag'])
         _evidence_shape(item.get('evidence'))
         if item['tag'] != 'unknown' and not item['evidence']:
-            raise ValueError('Confirmed causes require evidence')
+            raise ValueError('已确认原因必须有证据')
         (primary if item['role'] == 'primary' else contributing).append(item['tag'])
     if len(primary) != 1 or ('unknown' in tags and len(tags) != 1):
-        raise ValueError('Attribution needs one primary; unknown must stand alone')
+        raise ValueError('归因必须恰有一个主因；unknown 必须单独使用')
     return {'status': 'reviewed', 'primary': primary[0], 'contributing': sorted(contributing)}
 
 
 def _validate_review(review, round_name):
     if not isinstance(review, dict) or review.get('status') != 'reviewed':
-        raise ValueError('Agreement accepts reviewed records only')
+        raise ValueError('一致性分析仅接受已复核记录')
     if review.get('rubric_version') != 'coding-rubric-v1':
-        raise ValueError('Agreement requires one fixed coding-rubric-v1 version')
+        raise ValueError('一致性分析必须使用同一固定的 coding-rubric-v1 版本')
     identity = review.get('identity')
     if not isinstance(identity, dict) or not all(_text(identity.get(k)) for k in ('instance_id', 'run_id')):
-        raise ValueError('Review identity lacks instance/run identity')
+        raise ValueError('评审标识缺少实例或运行标识')
     if not all(isinstance(identity.get(k), str) and re.fullmatch(r'[0-9a-f]{64}', identity[k]) for k in HASH_FIELDS):
-        raise ValueError('Review identity lacks complete source hashes')
+        raise ValueError('评审标识缺少完整的来源哈希')
     reviewer = review.get('reviewer')
     if not isinstance(reviewer, dict) or not _text(reviewer.get('id')) or reviewer.get('kind') not in ('human', 'agent'):
-        raise ValueError('Reviewer must have ID and human/agent kind')
+        raise ValueError('评审者必须提供 ID 和 human/agent 类型')
     try:
         when = datetime.fromisoformat(review['reviewed_at'])
     except (ValueError, TypeError, KeyError) as exc:
-        raise ValueError('Invalid review timestamp') from exc
+        raise ValueError('评审时间戳无效') from exc
     if when.tzinfo is None:
-        raise ValueError('Review timestamp requires a timezone')
+        raise ValueError('评审时间戳必须包含时区')
     protocol = review.get('annotation_protocol')
     if (not isinstance(protocol, dict) or protocol.get('round') != round_name
             or type(protocol.get('independent')) is not bool
             or type(protocol.get('saw_other_labels')) is not bool):
-        raise ValueError('Missing or malformed annotation round/independence declaration')
+        raise ValueError('标注轮次或独立性声明缺失或格式无效')
     assessment = review.get('trace_assessment')
     if (not isinstance(assessment, dict) or type(assessment.get('complete_for_scoring')) is not bool
             or not _text(assessment.get('rationale'))):
-        raise ValueError('Reviewed trace completeness needs a boolean and rationale')
+        raise ValueError('已复核的轨迹完整性必须提供布尔值和理由')
     dimensions = review.get('dimensions')
     if not isinstance(dimensions, dict) or set(dimensions) != set(DIMENSIONS):
-        raise ValueError('Reviews must cover all four process dimensions')
+        raise ValueError('评审必须覆盖全部四个过程维度')
     for name, item in dimensions.items():
         if not isinstance(item, dict) or item.get('status') not in STATUSES or not _text(item.get('rationale')):
-            raise ValueError(f'Invalid score/status/rationale: {name}')
+            raise ValueError(f'分数、状态或理由无效：{name}')
         score = item.get('score')
         if item['status'] == 'scored':
             if type(score) is not int or not 1 <= score <= 5:
-                raise ValueError('Scores must be integers from 1 to 5')
+                raise ValueError('分数必须为 1 至 5 的整数')
             if not item.get('evidence'):
-                raise ValueError('A score requires evidence')
+                raise ValueError('评分必须有证据')
         elif score is not None:
-            raise ValueError('Unscored statuses require null scores')
+            raise ValueError('未评分状态的分数必须为 null')
         _evidence_shape(item.get('evidence'))
     _attribution_signature(review.get('attribution'))
     return identity['instance_id'], when
 
 
 def compare_reviews(reviews_a, reviews_b, mode, expected_count=30, min_pairs=20, threshold=.7):
-    """Compare original independent reviews; consensus must be recorded separately.
+    """比较原始独立评审；共识必须单独记录。
 
-    The quality gate is a pre-adjudication agreement/coverage gate only. It does
-    not certify gold, semantic correctness, source authenticity or real human
-    independence. Empty rounds produce a pending result without invented scores.
+    此质量门槛仅检查仲裁前一致性与覆盖情况，不认证黄金标签、语义正确性、
+    来源真实性或真实人工独立性。空轮次返回 pending，不编造分数。
     """
     if mode not in ('dual_human', 'self_repeat'):
-        raise ValueError('mode must be dual_human or self_repeat')
+        raise ValueError('mode 必须为 dual_human 或 self_repeat')
     if (type(expected_count) is not int or expected_count < 1 or type(min_pairs) is not int
             or not 1 <= min_pairs <= expected_count or type(threshold) not in (int, float)
             or not math.isfinite(threshold) or not -1 <= threshold <= 1):
-        raise ValueError('Invalid expected count, minimum pairs or threshold')
+        raise ValueError('预期数量、最小配对数或阈值无效')
     if not isinstance(reviews_a, list) or not isinstance(reviews_b, list):
-        raise ValueError('Reviews must be lists')
+        raise ValueError('评审必须为列表')
     indexed, times = {}, {}
     all_reviews = reviews_a + reviews_b
     rubric_hashes = set()
@@ -168,17 +166,17 @@ def compare_reviews(reviews_a, reviews_b, mode, expected_count=30, min_pairs=20,
         for review in reviews:
             key, when = _validate_review(review, round_name)
             if key in indexed[round_name]:
-                raise ValueError(f'Duplicate instance in round {round_name}: {key}')
+                raise ValueError(f'轮次存在重复实例：{round_name}: {key}')
             indexed[round_name][key] = review
             times[round_name].append(when)
             rubric_hashes.add(review['identity']['rubric_sha256'])
     if len(rubric_hashes) > 1:
-        raise ValueError('Reviews use different rubric hashes')
+        raise ValueError('评审使用了不同的 Rubric 哈希')
     left, right = indexed['A'], indexed['B']
     paired = sorted(left.keys() & right.keys())
     for key in paired:
         if left[key]['identity'] != right[key]['identity']:
-            raise ValueError(f'Paired review identity differs: {key}')
+            raise ValueError(f'配对评审标识不一致：{key}')
 
     reasons, human_reasons = [], []
     identities = {name: sorted({r['reviewer']['id'] for r in values})
@@ -297,6 +295,5 @@ def compare_reviews(reviews_a, reviews_b, mode, expected_count=30, min_pairs=20,
         'human_eligibility_reasons': human_reasons, 'quality_gate_pass': not reasons,
         'unavailable_reasons': reasons,
         'gold_exported': False,
-        'note': 'Compute before adjudication. Keep original reviews; every label difference needs a recorded decision, '
-                'differences of two or more points require joint review. Passing this gate does not certify gold.',
+        'note': '在仲裁前计算。保留原始评审；每项标签差异都必须记录决议，分差达到两分或以上时须联合复核。通过此门槛并不代表已认证为黄金标签。',
     }

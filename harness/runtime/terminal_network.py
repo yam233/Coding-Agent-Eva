@@ -1,4 +1,4 @@
-"""Run a task on one gateway-less bridge. Only the owned fixed relay has a second NIC."""
+"""在无网关网桥上运行任务；只有本任务拥有的固定转发器配备第二块网卡。"""
 from contextlib import ExitStack, contextmanager
 import json
 import os
@@ -38,7 +38,7 @@ def verify_network(network, endpoints):
         or network.get('Options', {}).get('com.docker.network.bridge.gateway_mode_ipv4') != 'isolated'
         or [v.get('NetworkID') for v in endpoints.values()] != [network['Id']]
     ):
-        raise ValueError('Task requires exactly one isolated Docker network')
+        raise ValueError('任务必须恰好使用一个隔离 Docker 网络')
 
 
 def remove_owned(kind, name, owner, cleanup):
@@ -51,7 +51,7 @@ def remove_owned(kind, name, owner, cleanup):
     ).splitlines()
     for item in ids:
         if not re.fullmatch('[0-9a-f]{64}', item):
-            raise RuntimeError('Invalid owned Docker resource id')
+            raise RuntimeError('本任务拥有的 Docker 资源 ID 无效')
         if kind == 'network':
             docker('network', 'rm', item)
         else:
@@ -61,19 +61,19 @@ def remove_owned(kind, name, owner, cleanup):
 
 @contextmanager
 def isolated_workspace(image, relay_url, policy, report):
-    """Start new owned resources. A startup failure unwinds the same cleanup stack."""
+    """启动本任务拥有的新资源；启动失败时沿同一清理栈回收。"""
     from openhands.sdk.workspace import RemoteWorkspace
 
     validate_terminal_policy(policy)
     owner = uuid.uuid4().hex
     name = 'eval-terminal-' + owner
     label = ['--label', f'{LABEL}={owner}']
-    # Docker CLI injects configured proxies unless explicitly overridden.
+    # 若不显式覆盖，Docker CLI 会注入配置中的代理。
     env = [arg for key in PROXY_ENV for arg in ('-e', key + '=')]
     env += ['-e', 'NO_PROXY=*', '-e', 'no_proxy=*']
     relay_port = urlsplit(relay_url).port
     if urlsplit(relay_url).hostname != 'host.docker.internal' or not relay_port:
-        raise ValueError('Expected the bound host model relay')
+        raise ValueError('需要已绑定的主机模型转发器')
     cleanup = {}
     report['terminal_network'] = {'version': policy['network'], 'owner': owner, 'cleanup': cleanup}
     with ExitStack() as stack:
@@ -91,8 +91,8 @@ def isolated_workspace(image, relay_url, policy, report):
         network = json.loads(docker('network', 'inspect', net_id))[0]
         side = name + '-relay'
         stack.callback(remove_owned, 'container', side, owner, cleanup)
-        # The bridge script is installed in the recipe image. docker create lets
-        # us attach both networks before the forwarder binds either listener.
+        # 桥接脚本安装于配方镜像中。docker create 允许
+        # 在转发器绑定任何监听端口前接入两个网络。
         forward = docker(
             'create',
             '--pull=never',
@@ -196,12 +196,12 @@ def isolated_workspace(image, relay_url, policy, report):
             except OSError:
                 pass
             if docker('inspect', '-f', '{{.State.Running}}', container) != 'true':
-                raise RuntimeError('Bounded Agent server stopped during startup')
+                raise RuntimeError('有界 Agent 服务端在启动期间停止')
             time.sleep(0.3)
         else:
-            raise RuntimeError('Bounded Agent control route unavailable')
-        # The kernel route check covers all destinations, including hosts lacking
-        # a responsive public service. Exercise the configured relay and host proxy too.
+            raise RuntimeError('有界 Agent 控制路由不可用')
+        # 内核路由检查覆盖所有目的地址，包括没有
+        # 可响应公共服务的主机，同时检查已配置的转发器和主机代理。
         host_gateway = docker(
             'exec',
             forward,
@@ -228,7 +228,7 @@ print('ok')
             urlsplit(report.get('config', {}).get('model_proxy_url') or 'http://localhost:7890').port,
         )
         if docker('exec', container, PYTHON, '-I', '-c', code, timeout=10) != 'ok':
-            raise RuntimeError('Network policy probe failed')
+            raise RuntimeError('网络策略探测失败')
         report['terminal_network'].update(
             preflight='passed',
             verified_no_default_route=True,

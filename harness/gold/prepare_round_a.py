@@ -1,7 +1,7 @@
-"""Build offline human Round-A materials from real, source-bound runs.
+"""根据真实且绑定来源的运行构建离线人工 A 轮材料。
 
-This command never invokes an Agent or a Judge, never fills subjective labels,
-and never changes the immutable selected dataset or original execution records.
+本命令不调用 Agent 或 Judge，不填写主观标签，
+也不修改不可变的所选数据集或原始执行记录。
 """
 import argparse
 from datetime import datetime
@@ -30,13 +30,13 @@ def _unique(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError('Duplicate run-map instance ID')
+            raise ValueError('运行映射中的实例 ID 重复')
         result[key] = value
     return result
 
 
 def render_page(payload):
-    """Embed data without allowing issue/output text to terminate a script tag."""
+    """嵌入数据时，防止 issue 或输出文本提前结束 script 标签。"""
     data = json.dumps(payload, ensure_ascii=False, allow_nan=False)
     for char, encoded in (('<', '\\u003c'), ('>', '\\u003e'), ('&', '\\u0026'),
                           ('\u2028', '\\u2028'), ('\u2029', '\\u2029')):
@@ -68,9 +68,9 @@ def build(run_map_path, output, candidates=OUTPUT):
     run_map_path = Path(run_map_path).resolve()
     mapping = json.loads(_bytes(run_map_path, sources), object_pairs_hook=_unique)
     if not isinstance(mapping, dict) or set(mapping) != set(selected):
-        raise ValueError('Run map must contain exactly the selected 30 instance IDs')
+        raise ValueError('运行映射必须恰好包含所选的 30 个实例 ID')
     if any(value is not None and (not isinstance(value, str) or not value.strip()) for value in mapping.values()):
-        raise ValueError('Run map values must be real directories or null')
+        raise ValueError('运行映射值必须是真实目录或 null')
     output = _output(output, protected=[candidates, *(v for v in mapping.values() if v)])
     for path in (Path(__file__), JS_PATH, HTML_PATH, ROOT / 'harness/grading/judge/judge_prompt.py'):
         _bytes(path, sources)
@@ -116,8 +116,8 @@ def build(run_map_path, output, candidates=OUTPUT):
 
         dump_json(staging / 'run-map.validated.json', valid_map)
         if any(valid_map.values()):
-            # prepare_forms binds its map as a source. Rebase only this generated
-            # internal artifact's path before publication, retaining its exact hash.
+            # prepare_forms 将映射绑定为来源。发布前仅调整自动生成的
+            # 内部产物路径，保留其精确哈希。
             with tempfile.TemporaryDirectory(prefix='round-a-map-') as td:
                 temporary_map = Path(td) / 'map.json'
                 temporary_map.write_bytes((staging / 'run-map.validated.json').read_bytes())
@@ -126,7 +126,7 @@ def build(run_map_path, output, candidates=OUTPUT):
                 workflow_manifest = json.loads(workflow_path.read_text())
                 expected = workflow_manifest['source_files_sha256'].pop(str(temporary_map.resolve()))
                 if expected != digest(staging / 'run-map.validated.json'):
-                    raise ValueError('Validated run map changed while preparing forms')
+                    raise ValueError('准备表单期间，已验证的运行映射发生变化')
                 workflow_manifest['source_files_sha256'][str(output / 'run-map.validated.json')] = expected
                 dump_json(workflow_path, workflow_manifest)
             wrappers = [json.loads(line) for line in (staging / 'workflow/round-a.jsonl').read_text().splitlines()]
@@ -167,7 +167,7 @@ def build(run_map_path, output, candidates=OUTPUT):
         dump_json(staging / 'manifest.json', manifest)
         _check_sources(sources)
         if output.exists():
-            raise FileExistsError('Output appeared during materials construction')
+            raise FileExistsError('材料构建期间出现了同名输出')
         staging.rename(output)
         return manifest
     finally:

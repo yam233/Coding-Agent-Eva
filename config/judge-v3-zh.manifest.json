@@ -1,0 +1,144 @@
+{
+  "manifest_version": "coding-judge-integration-v3-zh",
+  "created_at": "2026-12-02T21:42:51.208904+08:00",
+  "timezone": "Asia/Shanghai",
+  "status": "implemented_uncalibrated",
+  "integration_parents": [
+    "b55ab6f426567e9496d20014ddeb8cc56ca110d2",
+    "9fe032e92fc38c624e53a141f09ce2e17afc9d96"
+  ],
+  "historical_manifests": {
+    "config/judge-v1.manifest.json": "d278066901b03b26af1ecf67c79b7733f456bcde74fb274aa6f4b355686eb32b",
+    "config/judge-v2.manifest.json": "9a78f026c4bee5c6743c4f5c2d68b6fb9aa78752eaf40bbe2f84574940f05e7c"
+  },
+  "modes": {
+    "full_zh": {
+      "judge_version": "coding-judge-v3-zh",
+      "prompt_version": "coding-judge-prompt-v3-zh",
+      "prompt_sha256": "b16e8c585fd7ab9836e4f88acb73d97b5b9652a823d82f01b41f5f9edfdecc79",
+      "config_path": "config/judge-v1.json",
+      "config_sha256": "b2e876189f099940e7e2485ac1e668504fe41dcbfb15b531ac59e6a4041f0369",
+      "examples_sha256": "f1478c0529ba43756f5e3d69617b82ca0f575202ad599475234130977c9a0d0f",
+      "default": true
+    },
+    "concise_zh": {
+      "judge_version": "coding-judge-v3-concise-zh",
+      "prompt_version": "coding-judge-prompt-v3-concise-zh",
+      "prompt_sha256": "f6f3167c4c2cd6d82b8de91d0015c24ef57319729ac8edee9c1d64a268272da7",
+      "config_path": "config/judge-v3-concise-zh.json",
+      "config_sha256": "e8005cbf16f0710b71bd3ba2c90c208763305beacb5d9b5c69334c5aae59c3a3",
+      "examples_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "default": false
+    },
+    "legacy_concise_v2": {
+      "judge_version": "coding-judge-v2",
+      "prompt_version": "coding-judge-prompt-v2",
+      "prompt_sha256": "2edcdddef4ebe45f09d49f12f155f805e3f50336b2d00c2d242e9ba667d423a2",
+      "config_path": "config/judge-v2.json",
+      "config_sha256": "51795de7f95fd64025f15e32053cd55b21d1d133509d485233dc1743b766c887",
+      "examples_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "default": false
+    }
+  },
+  "examples": {
+    "path": "config/judge-examples-v2-zh.json",
+    "sha256": "f1478c0529ba43756f5e3d69617b82ca0f575202ad599475234130977c9a0d0f",
+    "count": 3,
+    "origin": "original_synthetic_not_human_gold"
+  },
+  "rubric": {
+    "path": "config/coding-rubric-v1.json",
+    "sha256": "cc9b2ddd1665192fb86cd227b1f7da2fbcd80ddc76b356a717d91819113218aa",
+    "unchanged": true
+  },
+  "implementation_sha256": {
+    "harness/__init__.py": "53c8ba3f1c9227f7c955f51eecb629cc04705bc055672b4afd3f8b8d4fc72657",
+    "harness/assets/__init__.py": "6016252c1ef0c62f0fcdff4a33cfb4c1a04c4c28bc58401a834d275608812e37",
+    "harness/batch_run.py": "d2826c6855f2f08ccd08c74098a7f37ece894d24afef67e71b98addd2fa1ebe5",
+    "harness/common/__init__.py": "3a4886231c58c92ee9a775a0872c98fa26abc5183737f5e0c51f555e34c2c0e4",
+    "harness/common/paths.py": "e5a4bdb9ac9c1fbe683441ceaac217e6ada20fd2fe85d0abf349ee127a842607",
+    "harness/common/provenance.py": "ab7d2a9e096b85a64ebf30c7cd22b192ca6b6847e8a8dc6d3726839ac810ac0c",
+    "harness/common/swebench_artifacts.py": "8e7bd1f093c27061b8a9bc9bc83f9fbc48d780dc081bd8ef6d840af712c51104",
+    "harness/common/trace_evidence.py": "a85c178e92cef36888b6a51b649965889ae8b20da4ba3e688f96cdb3a0e0d9bb",
+    "harness/cost_report.py": "e15fd820bf0bbf256cea4b576159fa8530469072ce0e53867e2ba6e489eefe9a",
+    "harness/dataset_labels.py": "bd71645a663eb0d734d8184ad3f3b0950cbfa7de9e3e6de39ec9ce3057a2e41d",
+    "harness/datasets/__init__.py": "ca907572dd2b836d01ddc95537fbeb90e9a9b4d35903cb02824c8651fcf6e6f3",
+    "harness/datasets/gold_selection.py": "bd45fb5832c01e26d786e0b93731fe1baf474f6ac4f124340a3d13b4c304825b",
+    "harness/datasets/layered_selection.py": "72361df298c585115d4851b1ce7894e932c1121f33e342576cc27fab58259545",
+    "harness/datasets/prepare_gold.py": "bfb1d7a06e47978189b83d61d01be05866d4c0bdbe5066514e54c2f688bd659d",
+    "harness/datasets/prepare_layered.py": "c53862fde016581ce325e592693f4ce24284f728b524deee6ce87ca5e2f11577",
+    "harness/datasets/prepare_layered_v2.py": "b5f4743582a7b3624662b6343a979076da6e78d40dcacc14cca4ab6a37341b00",
+    "harness/datasets/prepare_smoke.py": "e862a89c1ae1d6227dc8b4f2880d43c7f61055f40f7e39aced408118bd0ad8e8",
+    "harness/gold/__init__.py": "a429dcc4ca3627bdaf080ebfa33d62ab225d00d5a34b6646095e5d5bc32c6d73",
+    "harness/gold/annotation_agreement.py": "d18bdf4aaa3fc84b69d1bebcd693f378a683fa2fac6ed40cdf33ecddcff04bc0",
+    "harness/gold/gold_adjudication.py": "550db2f46d8fdd4f06e997c218cf53447580a3029d3219f224d3d55e593d2a24",
+    "harness/gold/gold_workflow.py": "b95eb6c96ca9f6fb95cff4f1e9dcd1c0485237327a94bed5cbc4ed260bbeb50e",
+    "harness/gold/prepare_chinese_reader.py": "cb319c94f752048b2e58a41525ad3bb4d45a278c062faa0eb7e99b2435add2b4",
+    "harness/gold/prepare_round_a.py": "80f1912b8b45b3913d15ed762dd11660868fccfdaa6113b200f5e694c26a3033",
+    "harness/grading/__init__.py": "c76f1dceacdebf436ae0a1b4eaf5a20113494354fdccb51895abfa10e700b0bf",
+    "harness/grading/coding_rubric.py": "8646677875a1b59c27666c20176fb7a8a76df519e1f33225b33147d60b154c20",
+    "harness/grading/grade_swebench.py": "4aa805131bffaa29ac8080bcd481ee71c889302f6810de0824f5f703bb81ca9c",
+    "harness/grading/hard_grade.py": "a7be87f81eb6a663dab0bc9896437a594229c28abd1d6d6b11cac79b9771ebb9",
+    "harness/grading/judge/__init__.py": "abd928517100a5c231b67b08ec66cfb8912a3cb1190f8917ee1a1c1d48f65d73",
+    "harness/grading/judge/attempts.py": "f46163182fa978cf88306a37f63fe68e6c090a22c3455c5b8e59f4ee3387e421",
+    "harness/grading/judge/cache.py": "94718e325b2c65c0f2276d3896444921ecffbf4af4b6d1addb90401c954892ca",
+    "harness/grading/judge/calibrate_judge.py": "b13a073e45377fd257c5b8431d9df92eb261cf136cb1f16359c59da01a910234",
+    "harness/grading/judge/judge_batch.py": "121cf19f434022a6553a175c7e90a827293c5115f95109a00efdeaadcbb1c37f",
+    "harness/grading/judge/judge_client.py": "13501ea1e5f78abfe465d60727b95090ba4283259d947499d10d4b544f7c7f13",
+    "harness/grading/judge/judge_compare.py": "1ba4f5cf5e551c7b0d82f1a476fc39590e57f22e3cbc46a3090be9f2245e47c3",
+    "harness/grading/judge/judge_metrics.py": "5ef235a22ec7eb8e70c8f2a35e891f1ed435679506b6ad90b7d1cfa8732295e4",
+    "harness/grading/judge/judge_prompt.py": "b845cfadce3ccb69cc7170cde3c84710695e0f883e3585c1ec8a53c752321e99",
+    "harness/grading/judge/judge_replay.py": "1eb8e39f1948ee002ca30afc50417e4982658830ce80d40c5bef633c7d8dcc81",
+    "harness/grading/judge/judge_run.py": "3e081f0622c5237081f889bb37621e10627d50607d06cf8969c65685f66357dc",
+    "harness/grading/judge/judge_version.py": "67b4ac370877195f120ab43cbe404459556d4748906dea44b4e6ae87e8f2099d",
+    "harness/grading/judge/policy.py": "079187ae05ca2c28c734ba51ca1380b6968958f021fbe9e8068c4234ce046697",
+    "harness/grading/score_run.py": "4b21a8a58b95d031126251034647eb0e5e23bbebac30941123cb5f1a51ca0523",
+    "harness/reporting.py": "bc74e9c58cdc9d686c68eafb2cf9dd68b5e0b8532ce170859f2b0f1f335e1d86",
+    "harness/runtime/__init__.py": "527b67c74a5ffdad46a3b2d5abf03a4d5c36e667b6f8ec6a0ab06c62088035cb",
+    "harness/runtime/build_cache_reclaim.py": "31bb97ddb592fc12970e8178c827d5019817655797815a8695f5a6eec766a35f",
+    "harness/runtime/build_cache_retention.py": "ee106f4889632bfcf389c5e81c94682ed8ab517fd367938c3835a53b5d80ea73",
+    "harness/runtime/execution_guard.py": "fa08ffaee2941e4f9d70a00384a00b117482e1dea47330e4d1b3d7ebcab9e367",
+    "harness/runtime/failure_evidence.py": "14d5483b44a18707f0ecc9b40965b4be9d2bcd7568678005bd8aedf15b6c8e9f",
+    "harness/runtime/image_budget.py": "009fb3b0d4eefdecdda73a141a2660b57f3acd46dd5f8a44accf3e04d4185c01",
+    "harness/runtime/image_retention.py": "3aefcae39a387973594cdfcb087de2b58de413d3e4679a8e9d8242cf5d595c48",
+    "harness/runtime/image_store.py": "58063d9aaba040cba7ab995a50c21ec7f5f71cbb05625bc2a1565d92581cd8ae",
+    "harness/runtime/model_relay.py": "f12cc707a750708935330c12447b96bd48fb05eaaf1013d829f88358f7d2795e",
+    "harness/runtime/openhands_config.py": "3a516e1975dbbfe467a81cac2cb77f1c4254219923f16b08ba6636172eb2a71d",
+    "harness/runtime/openhands_runtime.py": "75dc93f1c6768b78047eecd9d1f49e63c1e9cce7b72a2efd29bb2a1ac0a63a05",
+    "harness/runtime/openhands_smoke.py": "52f28c644f51ae0cf1d5b2417c47414d7aa5c5bc64983b12b5ba7c55f2d55e37",
+    "harness/runtime/prepare_images.py": "261021b4942e92bcd57302c4f7b2097d2a3b1a8347ebc5265210a30f056aea99",
+    "harness/runtime/run_gold_task.py": "d8dae2c8f80c5881ea29060feeb1f12171449486b22eede862c0b890e5a206cb",
+    "harness/runtime/run_swebench.py": "7c8e6ff81926fa0660ea8a9e906cc619b7eda2a947166708149e21eb4b4feb16",
+    "harness/runtime/terminal_evidence.py": "64ced458b3dea10c60cc5251e52f41fa39394575be88191ac011e901e60eb296",
+    "harness/runtime/terminal_network.py": "b34450cf38103012e88c801ebd7ce1bc1b7e1fd98682f92703c2b37831e61aa3",
+    "harness/runtime/terminal_policy.py": "d019afe236107ed42dea5a250114cea2c337bd5c92ad633945c8b77f84ac672c",
+    "harness/runtime/usage.py": "79c952aba8becd9842a720198d9c7bfd341008b96a646d8b319d410f5bda2879",
+    "harness/specialty/__init__.py": "3821c128f389d71140bce0b17d78952e796b772f68892b3b4a47633f8bbee3f3",
+    "harness/specialty/prepare_specialty.py": "275f49f2045b686501afead4fd707b585293a68a4018d7f2c1ed2e527fb39a75",
+    "harness/specialty/specialty_artifacts.py": "f0287e7557dd71abace22f04f892e12f275e760a58051d67b988646877f54f9e",
+    "harness/specialty/specialty_long_context.py": "e2cc1e9aad88b5005f980d02e4653a3103baed1be1314b07f0a7685d8494bd39",
+    "harness/specialty/specialty_scenarios.py": "36c02f79c742d266513d3a545c9b9a2e299e4b65065d72cfe1cbfe7920c9be05"
+  },
+  "calibration": {
+    "completed": false,
+    "gold_labels_available": 0,
+    "full_replacement_approved": false
+  },
+  "validation": {
+    "status": "offline_suite_passed",
+    "real_judge_requests": 0,
+    "new_agent_runs": 0,
+    "historical_gold30_identity_preserved": true,
+    "full_suite": {
+      "total": 609,
+      "passed": 572,
+      "skipped": 37
+    },
+    "sdk_suite": {
+      "total": 122,
+      "passed": 122
+    },
+    "annotation_identity_matches": 30,
+    "protected_original_files_unchanged": 621
+  }
+}

@@ -1,4 +1,4 @@
-"""Synthetic workflow checks; no real Agent execution or model calls."""
+"""合成工作流检查，不执行真实 Agent 或调用模型。"""
 import copy
 import importlib
 import importlib.util
@@ -107,7 +107,7 @@ class JudgeRunTests(unittest.TestCase):
                     out.write('{}\n')
                 return {'content': json.dumps(reply()), 'model': 'deepseek-v4-pro', 'usage': {}}
             with patch('harness.grading.judge.judge_run.request_completion', side_effect=changed):
-                with self.assertRaisesRegex(ValueError, 'changed'):
+                with self.assertRaisesRegex(ValueError, '发生变化'):
                     self.api.run(run, root / 'bad', cache_dir=root / 'cache')
             self.assertFalse((root / 'bad').exists())
 
@@ -124,7 +124,7 @@ class JudgeRunTests(unittest.TestCase):
                 write_json(path, different)
                 return loaded
             with patch('harness.grading.judge.judge_run.load_config', side_effect=changed):
-                with self.assertRaisesRegex(ValueError, 'config.*changed|Source changed'):
+                with self.assertRaisesRegex(ValueError, '配置发生变化|来源发生变化'):
                     self.api.prepare(run, root / 'bad', config_path)
             self.assertFalse((root / 'bad').exists())
 
@@ -161,7 +161,7 @@ class JudgeRunTests(unittest.TestCase):
             metadata = {'status': 'patch_exported', 'config': {'evaluation_timeout_seconds': 1}}
             error = subprocess.TimeoutExpired(['not-for-display'], 601, output='SECRET_SENTINEL')
             with patch('harness.grading.judge.judge_run.subprocess.run', side_effect=error), patch.object(Path, 'is_file', return_value=True):
-                with self.assertRaisesRegex(RuntimeError, 'timed out') as caught:
+                with self.assertRaisesRegex(RuntimeError, '超时') as caught:
                     self.api._grade(run, metadata)
             self.assertNotIn('SECRET_SENTINEL', str(caught.exception))
 

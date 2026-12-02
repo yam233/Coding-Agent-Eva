@@ -1,4 +1,4 @@
-"""Prepare or compare two fixed Judge conditions on the same existing traces."""
+"""在同一批已有轨迹上准备或比较两个固定的 Judge 条件。"""
 import argparse
 import hashlib
 import json
@@ -42,7 +42,7 @@ def _cell(run, instance, version, output, live, replays):
     if manifest['cache_key'] is not None:
         body = judge_client.wire_body(_read(prepared / 'request.json')['messages'], cfg)
         if hashlib.sha256(body).hexdigest() != manifest['wire_sha256']:
-            raise ValueError('Estimated Judge wire body differs from prepared request')
+            raise ValueError('估计的 Judge 传输请求体与已准备请求不一致')
         input_bound, cap = estimate_request(body, cfg['max_output_tokens'])
         row.update(wire_bytes=len(body), input_bound=input_bound, output_cap=cap, token_bound=input_bound + cap)
         if mode == 'replay':
@@ -52,23 +52,23 @@ def _cell(run, instance, version, output, live, replays):
 
 def _check_plan(plan_path, expected, rows):
     if _read(plan_path) != expected or digest(CONFIG) != expected['comparison_config_sha256']:
-        raise ValueError('Comparison plan changed')
+        raise ValueError('比较计划发生变化')
     for row in rows:
         run, prepared = Path(row['source_run']), Path(row['prepared'])
         if digest(prepared / 'manifest.json') != row['prepared_manifest_sha256']:
-            raise ValueError('Prepared comparison manifest changed')
+            raise ValueError('已准备的比较清单发生变化')
         m = verify_bundle(prepared)
         judge_run._check(m['source_files_sha256'])
         evidence = _read(prepared / 'evidence.json')
         metadata = _read(run / 'run.json')
         if load_hard_grade(run, metadata) != evidence['sources']['hard']:
-            raise ValueError('Official hard evidence changed since preparation')
+            raise ValueError('准备完成后官方硬证据发生变化')
         if metadata.get('config', {}).get('terminal_policy') is not None and (
                 (run / 'terminal-views.jsonl').exists() != (str(run / 'terminal-views.jsonl') in m['source_files_sha256'])):
-            raise ValueError('Terminal evidence changed since preparation')
+            raise ValueError('准备完成后终端证据发生变化')
         replay = row['replay']
         if replay and replay_binding(Path(replay['path']), prepared, dict(m, max_response_bytes=row['limits']['max_response_bytes'])) != replay:
-            raise ValueError('Bound comparison response changed')
+            raise ValueError('已绑定的比较响应发生变化')
 
 
 def _result(row, folder, manifest):
@@ -98,18 +98,18 @@ def build(runs, output, *, live=(), replays=None, cache_dir=None, max_cases=None
     budget = limits['max_total_tokens'] if max_total_tokens is None else max_total_tokens
     if (limits['version'] != 'judge-comparison-v1' or limits['max_paid_slots'] != 3 or limits['concurrency'] != 1
             or type(max_cases) is not int or not 1 <= max_cases <= 3 or type(budget) is not int or budget <= 0):
-        raise ValueError('Invalid comparison limits')
+        raise ValueError('比较额度无效')
     runs = [Path(r).resolve() for r in runs]
     if not 1 <= len(runs) <= max_cases:
-        raise ValueError('Comparison case count exceeds its bound')
+        raise ValueError('比较用例数量超出上限')
     ids = [judge_run._task(r)[1]['instance_id'] for r in runs]
     if len(ids) != len(set(ids)):
-        raise ValueError('Comparison requires one verified run per instance')
+        raise ValueError('比较要求每个实例对应一个已验证运行')
     live, replays = list(live), dict(replays or {})
     choices = {instance + '/' + v for instance in ids for v in CONDITIONS}
     if (len(live) > limits['max_paid_slots'] or len(live) != len(set(live)) or set(live) & replays.keys()
             or (set(live) | replays.keys()) - choices):
-        raise ValueError('Unknown, duplicate or excessive comparison slots')
+        raise ValueError('比较名额未知、重复或超出额度')
     output = Path(output).resolve()
     cache_dir = Path(cache_dir or cache.DEFAULT_DIR).resolve()
     protected = [*runs, (ROOT / 'data').resolve()]
@@ -119,13 +119,13 @@ def build(runs, output, *, live=(), replays=None, cache_dir=None, max_cases=None
             protected.append(folder)
     if (any(path.is_relative_to(p) for path in (output, cache_dir) for p in protected)
             or output.is_relative_to(cache_dir) or cache_dir.is_relative_to(output)):
-        raise ValueError('Comparison paths overlap protected artifacts')
+        raise ValueError('比较路径与受保护产物重叠')
     output.mkdir(parents=True, exist_ok=False)
     rows = []
     for run, instance in zip(runs, ids):
         pair = [_cell(run, instance, v, output, live, replays) for v in CONDITIONS]
         if pair[0]['evidence_sha256'] != pair[1]['evidence_sha256']:
-            raise ValueError('Case evidence changed between conditions')
+            raise ValueError('不同条件间的用例证据发生变化')
         rows.extend(pair)
     paid = [r for r in rows if r['mode'] == 'live']
     bound = sum(r['token_bound'] for r in paid if r['token_bound'] is not None)
@@ -135,7 +135,7 @@ def build(runs, output, *, live=(), replays=None, cache_dir=None, max_cases=None
     plan_path = output / 'plan.json'
     dump(plan_path, plan)
     if (any(r['cache_key'] is None for r in paid) or bound > budget):
-        raise ValueError('Comparison paid plan unprepared or exceeds total token bound')
+        raise ValueError('比较付费计划尚未准备完成，或超出总 token 上限')
 
     def check_plan():
         _check_plan(plan_path, plan, rows)
@@ -158,7 +158,7 @@ def build(runs, output, *, live=(), replays=None, cache_dir=None, max_cases=None
                 manifest = judge_run.run(row['source_run'], folder, row['config'], response_path=replay['path'],
                                          _response_sha256=replay['sha256'])
             if manifest['cache_key'] != row['cache_key'] or manifest['wire_sha256'] != row['wire_sha256']:
-                raise ValueError('Comparison result differs from frozen request')
+                raise ValueError('比较结果与冻结请求不一致')
         result = _result(row, folder, manifest)
         if blocked:
             result['status'] = 'budget_blocked'
@@ -172,7 +172,7 @@ def build(runs, output, *, live=(), replays=None, cache_dir=None, max_cases=None
         manifests[folder] = manifest
     check_plan()
     if any(verify_bundle(folder) != m for folder, m in manifests.items()):
-        raise ValueError('Judge cell changed before comparison publication')
+        raise ValueError('比较发布前 Judge 单元发生变化')
     counts = dict.fromkeys(DIMENSIONS, 0)
     pairs = []
     for a, b in zip(results[::2], results[1::2]):
@@ -203,7 +203,7 @@ def main():
     parser.add_argument('--replay', nargs=2, action='append', default=[], metavar=('INSTANCE/v1|v2', 'RESPONSE'))
     args = parser.parse_args()
     if len(dict(args.replay)) != len(args.replay):
-        parser.error('Duplicate replay slot')
+        parser.error('回放名额重复')
     result = build(args.runs, args.output, live=args.live, replays=dict(args.replay), cache_dir=args.cache_dir,
                    max_cases=args.max_cases, max_total_tokens=args.max_total_tokens)
     print(json.dumps({k: result[k] for k in ('planned_cases', 'planned_cells', 'transport_attempts', 'numeric_pairs')}))

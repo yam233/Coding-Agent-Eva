@@ -1,4 +1,4 @@
-"""Exercise the paid Judge boundary with verified dataset rows and a local transport double."""
+"""使用已验证数据集记录和本地模拟传输测试付费 Judge 边界。"""
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
@@ -117,7 +117,7 @@ class JudgeBoundaryTests(unittest.TestCase):
             with self.subTest(out=out), patch.object(cache, 'DEFAULT_DIR', self.root / location), \
                     patch.object(judge_run, '_grade') as grade, \
                     patch.object(judge_batch.tempfile, 'mkdtemp', wraps=tempfile.mkdtemp) as staging:
-                with self.assertRaisesRegex(ValueError, 'cache'):
+                with self.assertRaisesRegex(ValueError, 'cache|缓存'):
                     judge_batch.build(mapping, self.root / out, grade_if_missing=True)
                 staging.assert_not_called()
                 grade.assert_not_called()
@@ -134,7 +134,7 @@ class JudgeBoundaryTests(unittest.TestCase):
         write_json(mapping, {self.run_dir.name: str(self.run_dir)})
         with patch.object(calibrate_judge, 'verify_pilot', return_value=(cohort, 'fixture-model')), \
                 patch.object(judge_run, '_grade') as grade:
-            with self.assertRaisesRegex(ValueError, 'cache'):
+            with self.assertRaisesRegex(ValueError, 'cache|缓存'):
                 judge_batch.build(mapping, self.root / 'batch', grade_if_missing=True, purpose='pilot',
                                   calibration=self.root / 'calibration', cache_dir=protected / 'cache')
             grade.assert_not_called()
@@ -178,7 +178,7 @@ class JudgeBoundaryTests(unittest.TestCase):
                     stream.write('\n')
             return response
         judge_client.build_opener.return_value.open.side_effect = post
-        with self.assertRaisesRegex(ValueError, 'changed'):
+        with self.assertRaisesRegex(ValueError, 'changed|发生变化'):
             judge_batch.build(path, self.root / 'batch', cache_dir=self.cache)
         self.assertFalse((self.root / 'batch').exists())
         self.assertEqual(len(self.posts), 2)
@@ -195,7 +195,7 @@ class JudgeBoundaryTests(unittest.TestCase):
                 stream.write('\n')
             return self.post(request, timeout)
         judge_client.build_opener.return_value.open.side_effect = post
-        with self.assertRaisesRegex(ValueError, 'changed'):
+        with self.assertRaisesRegex(ValueError, 'changed|发生变化'):
             judge_batch.build(path, self.root / 'batch', cache_dir=self.cache)
         self.assertFalse((self.root / 'batch').exists())
         self.assertEqual(len(self.posts), 2)
@@ -238,14 +238,14 @@ class JudgeBoundaryTests(unittest.TestCase):
         def new_official(*args):
             write_json(invocation, {})
             return {}, 'fixture-model'
-        # The full cohort evaluator is covered separately. Its return schedules
-        # a deterministic change in this target while the cohort is being read.
+        # 完整群组评估器另有测试。其返回值会在读取群组期间，
+        # 为当前目标安排一次确定性变化。
         with patch.object(calibrate_judge, 'verify_pilot', return_value=({}, 'fixture-model')):
             plan = policy.Admission([cell], purpose='pilot', calibration=self.root / 'calibration',
                                     expected_keys={cell: prepared['cache_key']})
         for label, mutate in [('events', changed_events), ('official', new_official)]:
             with patch.object(calibrate_judge, 'verify_pilot', side_effect=mutate):
-                with self.assertRaisesRegex(ValueError, 'changed'):
+                with self.assertRaisesRegex(ValueError, 'changed|发生变化'):
                     self.judge(label, admission=plan)
             self.assertEqual(len(self.posts), 0)
             self.assertFalse(list((self.cache / 'attempts').glob('*.json')))
@@ -300,7 +300,7 @@ class JudgeBoundaryTests(unittest.TestCase):
             write_json(self.run_dir / 'grading/invocation.json', {})
             return self.post(request, timeout)
         judge_client.build_opener.return_value.open.side_effect = changed
-        with self.assertRaisesRegex(ValueError, 'changed'):
+        with self.assertRaisesRegex(ValueError, 'changed|发生变化'):
             self.judge('mutating')
         self.assertFalse((self.root / 'mutating').exists())
         self.assertFalse(list(self.cache.glob('*.json')))
@@ -366,17 +366,17 @@ class JudgeBoundaryTests(unittest.TestCase):
         entry = json.loads(duplicate.read_text())
         entry['usage_normalized']['total_tokens'] = 21
         write_json(duplicate, entry)
-        with self.assertRaisesRegex(ValueError, 'checksum'):
+        with self.assertRaisesRegex(ValueError, 'checksum|校验值'):
             build_report(judge_attempts=folders)
         del entry['checksum']
         write_json(duplicate, dict(entry, checksum=fingerprint(entry)))
-        with self.assertRaisesRegex(ValueError, 'Contradictory'):
+        with self.assertRaisesRegex(ValueError, 'Contradictory|矛盾'):
             build_report(judge_attempts=folders)
-        with self.assertRaisesRegex(ValueError, 'Contradictory'):
+        with self.assertRaisesRegex(ValueError, 'Contradictory|矛盾'):
             build_report(judges=[self.root / 'good'], judge_attempts=[other])
         entry['usage_normalized']['total_tokens'] = False
         write_json(duplicate, dict(entry, checksum=fingerprint(entry)))
-        with self.assertRaisesRegex(ValueError, 'metric'):
+        with self.assertRaisesRegex(ValueError, 'metric|指标'):
             build_report(judge_attempts=[other])
 
     def test_paid_result_with_missing_attempt_id_cannot_double_count_journal(self):
@@ -389,7 +389,7 @@ class JudgeBoundaryTests(unittest.TestCase):
         manifest = json.loads((folder / 'manifest.json').read_text())
         manifest['files_sha256']['receipt.json'] = judge_run.digest(path)
         write_json(folder / 'manifest.json', manifest)
-        with self.assertRaisesRegex(ValueError, 'attempt'):
+        with self.assertRaisesRegex(ValueError, 'attempt|尝试'):
             build_report(judges=[folder], judge_attempts=[self.cache / 'attempts'])
 
     def test_strict_replay_rejects_ambiguous_bare_and_enveloped_reviews(self):
@@ -482,7 +482,7 @@ class JudgeBoundaryTests(unittest.TestCase):
         manifest = json.loads((alternative / 'manifest.json').read_text())
         manifest['files_sha256']['evaluation.jsonl'] = digest(eval_path)
         write_json(alternative / 'manifest.json', manifest)
-        with self.assertRaisesRegex(ValueError, 'pinned'):
+        with self.assertRaisesRegex(ValueError, 'pinned|固定'):
             policy.pinned_candidates(alternative)
 
     def test_unselected_direct_and_batch_denied_before_grading_or_post(self):
@@ -491,16 +491,16 @@ class JudgeBoundaryTests(unittest.TestCase):
         path = self.root / 'map.json'
         write_json(path, {p.name: str(p) for p in [self.run_dir, outside]})
         with patch.object(judge_run, '_grade') as grade:
-            with self.assertRaisesRegex(ValueError, 'candidate|selected'):
+            with self.assertRaisesRegex(ValueError, 'candidate|selected|候选|所选'):
                 judge_run.run(outside, self.root / 'direct', grade_if_missing=True, cache_dir=self.cache)
-            with self.assertRaisesRegex(ValueError, 'candidate|selected'):
+            with self.assertRaisesRegex(ValueError, 'candidate|selected|候选|所选'):
                 judge_batch.build(path, self.root / 'batch', grade_if_missing=True, cache_dir=self.cache)
             grade.assert_not_called()
         self.assertEqual(self.posts, [])
         import sys
         for module, args in ((judge_run, ['run', str(outside)]), (judge_batch, ['--run-map', str(path)])):
             with patch.object(sys, 'argv', ['judge', *args, '--output', str(self.root / 'cli')]):
-                with self.assertRaisesRegex(ValueError, 'candidate|selected'):
+                with self.assertRaisesRegex(ValueError, 'candidate|selected|候选|所选'):
                     module.main()
         self.assertEqual(self.posts, [])
 
@@ -510,7 +510,7 @@ class JudgeBoundaryTests(unittest.TestCase):
         other.write_bytes(judge_run.CONFIG_PATH.read_bytes() + b' ')
         second = self.fixture(self.rows[1])
         plan = [(self.run_dir, judge_run.CONFIG_PATH), (self.run_dir, other), (second, other)]
-        with self.assertRaisesRegex(ValueError, 'limit'):
+        with self.assertRaisesRegex(ValueError, 'limit|额度|上限'):
             Admission([*plan, (second, judge_run.CONFIG_PATH)], purpose='diagnostic')
         admission = Admission(plan, purpose='diagnostic')
         self.finish = 'length'
@@ -550,7 +550,7 @@ class JudgeBoundaryTests(unittest.TestCase):
         self.assertNotIn('raw pane only', json.dumps(body))
         self.assertIn(content, [v['content'] for v in body['terminal_evidence']['admitted_views']])
         self.assertIn(str(path), out['source_files_sha256'])
-        # Multiple distinct admitted views cannot be presented as one definitive observation.
+        # 多份不同的已准入视图不能被表述为同一个确定观察结果。
         write_lines(run / 'terminal-views.jsonl', [record, dict(record, content='other',
                     content_sha256_before_redaction=fingerprint('other'), attempt_id='second')])
         meta['terminal_views_sha256'] = judge_run.digest(run / 'terminal-views.jsonl')
@@ -570,3 +570,58 @@ class JudgeBoundaryTests(unittest.TestCase):
         result = self.judge('changed-pane')
         self.assertEqual(result['status'], 'needs_review')
         self.assertEqual(len(self.posts), 1)
+
+    def test_valid_parameter_rejection_needs_no_pty_and_keeps_admitted_error_text(self):
+        run = self.run_dir
+        events = json_lines(run / 'events.jsonl')
+        events[0]['action'] = None
+        error_text = "Error validating tool 'terminal': Unterminated string. Arguments: unparseable JSON"
+        events[1] = {'kind': 'AgentErrorEvent', 'id': 'rejected', 'source': 'agent',
+                     'parent_id': 'a1', 'tool_name': 'terminal', 'tool_call_id': 'call1',
+                     'error': error_text, 'classification': {'kind': 'agent_action'}}
+        write_lines(run / 'events.jsonl', events)
+        source = {'version': POLICY['version'], 'complete': True, 'omissions': [],
+                  'panes': [], 'actions': []}
+        write_json(run / 'terminal-source.json', source)
+        meta = json.loads((run / 'run.json').read_text())
+        meta['config']['terminal_policy'] = POLICY
+        meta['event_counts'] = {'ActionEvent': 1, 'AgentErrorEvent': 1, 'ConversationErrorEvent': 1}
+        meta['terminal_source_sha256'] = judge_run.digest(run / 'terminal-source.json')
+        write_json(run / 'run.json', meta)
+        self.assertEqual(judge_run.prepare(run, self.root / 'rejected-without-view')['status'], 'request_prepared')
+
+        record = {'version': 'terminal-wire-content-v1', 'content': error_text, 'content_redacted': False,
+                  'content_sha256_before_redaction': fingerprint(error_text), 'tool_call_id': 'call1',
+                  'attempt_id': 'after-rejection', 'scope': 'admitted_outbound_request'}
+        write_lines(run / 'terminal-views.jsonl', [record])
+        meta['terminal_views_sha256'] = judge_run.digest(run / 'terminal-views.jsonl')
+        write_json(run / 'run.json', meta)
+        out = self.root / 'rejected-with-view'
+        self.assertEqual(judge_run.prepare(run, out)['status'], 'request_prepared')
+        request = json.loads((out / 'request.json').read_text())
+        terminal = request['projection']['terminal_evidence']
+        self.assertEqual(terminal['actions'], [])
+        self.assertEqual(terminal['panes'], [])
+        self.assertEqual(terminal['admitted_views'][0]['content'], error_text)
+        self.assertFalse(request['projection']['needs_review'])
+
+        # 非 SDK 验证错误或错误绑定不允许获得免 PTY 资格。
+        for label, changes in [('unbound', {'parent_id': 'other'}), ('not-validation', {'error': 'failed'})]:
+            malformed = [dict(event) for event in events]
+            malformed[1].update(changes)
+            write_lines(run / 'events.jsonl', malformed)
+            self.assertEqual(judge_run.prepare(run, self.root / label)['status'], 'needs_review')
+
+        # 真正执行的动作即使有 model view，也不能缺少源 PTY。
+        events[0]['action'] = {'kind': 'TerminalAction', 'command': 'python local_check.py'}
+        events[1] = {'kind': 'ObservationEvent', 'id': 'o1', 'source': 'environment',
+                     'tool_name': 'terminal', 'tool_call_id': 'call1', 'action_id': 'a1',
+                     'observation': {'kind': 'TerminalObservation', 'content': [{'type': 'text', 'text': 'done'}]}}
+        write_lines(run / 'events.jsonl', events)
+        meta['event_counts'] = {'ActionEvent': 1, 'ObservationEvent': 1, 'ConversationErrorEvent': 1}
+        write_json(run / 'run.json', meta)
+        missing = self.root / 'executed-without-pty'
+        self.assertEqual(judge_run.prepare(run, missing)['status'], 'needs_review')
+        projection = json.loads((missing / 'request.json').read_text())['projection']
+        self.assertIn('unmatched_terminal_action_or_observation', projection['issues'])
+        self.assertEqual(self.posts, [])

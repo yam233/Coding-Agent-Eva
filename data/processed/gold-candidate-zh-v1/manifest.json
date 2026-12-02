@@ -1,0 +1,37 @@
+{
+  "derived_version": "swe-bench-lite-gold-zh-v1",
+  "status": "ai_translation_for_reading_not_human_reviewed",
+  "num_rows": 30,
+  "created_at": "2026-12-02T21:13:36.558552+08:00",
+  "timezone": "Asia/Shanghai",
+  "source": {
+    "dataset_id": "princeton-nlp/SWE-bench_Lite",
+    "split": "test",
+    "revision": "6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2",
+    "num_rows": 300,
+    "manifest_path": "data/raw/swe_bench_lite.manifest.json",
+    "manifest_sha256": "41e30412474db30dba9df0a1b56db84ada753a4eb5e64dcc3dbc67fbe177f884"
+  },
+  "parent": {
+    "derived_version": "swe-bench-lite-gold-candidate-v1",
+    "path": "data/processed/gold-candidate-v1",
+    "manifest_sha256": "b1e4429f942644bb445560115e6d251aeb113fcdee02674cc9168bba7c5f8460"
+  },
+  "materials_parent": {
+    "path": "outputs/gold30-round-a-20261202-v2",
+    "manifest_sha256": "cd1b48960d2a02935149c634dcc4ba131fa1175bb1945e1e6cc1141daef27d4e",
+    "materials_sha256": "9e04a6f2add70eabffc9d86403e760776925d021a2342c99f4d1b8af551e4a0f"
+  },
+  "transformation": {
+    "method": "AI逐段翻译全部30条自然语言题面，代码和原始日志原样保留，每条绑定原题SHA-256",
+    "selection": "沿用全部30条，不重新抽样",
+    "random_seed": null,
+    "used_as_agent_input": false,
+    "human_labels_included": false,
+    "raw_evidence_modified": false
+  },
+  "files_sha256": {
+    "translations.json": "42090c72b1ea8590c1e3248b8d6a524d8c2605af2f3de29f12273fe04a91a481",
+    "README.md": "f848424a00067b30f8149a93be82a4c6a1fe0e7aca38aa45d365c1a86ff29782"
+  }
+}

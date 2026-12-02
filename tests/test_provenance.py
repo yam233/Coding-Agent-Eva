@@ -1,4 +1,4 @@
-"""Historical source hashes remain verifiable after code is moved."""
+"""代码移动后，历史源码哈希仍可验证。"""
 
 import hashlib
 import json

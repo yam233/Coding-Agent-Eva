@@ -1,6 +1,7 @@
-"""Runner boundaries only; tests never invoke models or Docker."""
-from contextlib import ExitStack, contextmanager
+"""仅验证运行器边界；测试绝不调用模型或 Docker。"""
 import copy
+from contextlib import ExitStack, contextmanager
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -63,7 +64,7 @@ class RunGoldTaskTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / 'config.json'
             path.write_text(json.dumps(legacy))
-            with self.assertRaisesRegex(ValueError, 'coordinator'):
+            with self.assertRaisesRegex(ValueError, '协调进程'):
                 self.api.load_task(path, Path(td) / 'run', expected_sha256=expected)
 
     def test_interrupted_final_record_publication_exposes_only_complete_json(self):
@@ -112,7 +113,7 @@ class RunGoldTaskTests(unittest.TestCase):
             root = Path(td)
             path, config = self.recipe_task(root)
             output = root / 'run'
-            with self.assertRaisesRegex(ValueError, 'preparation record'):
+            with self.assertRaisesRegex(ValueError, '准备记录'):
                 self.api.load_task(path, output)
             image_id = 'sha256:' + 'e' * 64
             prepared = root / 'images.json'
@@ -123,7 +124,7 @@ class RunGoldTaskTests(unittest.TestCase):
             self.assertEqual(cfg['agent_image_id'], image_id)
             self.assertIn(str(prepared.resolve()), sources)
             prepared.write_text(json.dumps(dict(images, build_recipe={'sha256': 'wrong'})))
-            with self.assertRaisesRegex(ValueError, 'preparation record'):
+            with self.assertRaisesRegex(ValueError, '准备记录'):
                 self.api.load_task(path, output)
 
     def test_retagged_or_wrongly_labelled_image_is_rejected_before_credentials(self):
@@ -148,7 +149,7 @@ class RunGoldTaskTests(unittest.TestCase):
                         patch.object(self.api, 'read_api_key', side_effect=AssertionError('Image must be verified first')) as credentials:
                     result = self.api.execute(path, root / 'run')
                 self.assertEqual(result['status'], 'failed')
-                self.assertIn('Agent image', result['error']['message'])
+                self.assertIn('Agent 镜像', result['error']['message'])
                 credentials.assert_not_called()
 
     @unittest.skipUnless(importlib.util.find_spec('openhands'), 'Requires pinned .venv-openhands SDK')
@@ -241,7 +242,7 @@ class RunGoldTaskTests(unittest.TestCase):
                 return result
             with patch('harness.runtime.run_gold_task.load_task',side_effect=changed), \
                     patch('harness.runtime.run_gold_task.read_api_key') as credentials:
-                with self.assertRaisesRegex(ValueError,'Source config changed'):
+                with self.assertRaisesRegex(ValueError,'源配置在准备执行快照期间发生变化'):
                     self.api.execute(path,root/'run')
                 credentials.assert_not_called()
 
@@ -269,7 +270,7 @@ class RunGoldTaskTests(unittest.TestCase):
                     self.running=False;os.close(write_fd)
             def wait(self,timeout=None):
                 if self.running:
-                    raise AssertionError('Deadline must interrupt the blocking stream first')
+                    raise AssertionError('截止时间必须先中断阻塞流')
                 return -9
         process=BlockedCopy();trace=events()
         folder='/workspace/conversations/abc/observations'
@@ -314,6 +315,40 @@ class RunGoldTaskTests(unittest.TestCase):
                 self.api.finish_conversation(conversation, 'container', events(), Path(td), [], report)
             self.assertEqual(order, ['archive','close'])
 
+    def test_parameter_rejection_needs_no_pty_but_invalid_or_executed_actions_do(self):
+        rejected = [
+            {'kind': 'ActionEvent', 'id': 'a1', 'source': 'agent', 'tool_name': 'terminal',
+             'tool_call_id': 'call-1', 'action': None},
+            {'kind': 'AgentErrorEvent', 'id': 'e1', 'source': 'agent', 'parent_id': 'a1',
+             'tool_name': 'terminal', 'tool_call_id': 'call-1', 'classification': {'kind': 'agent_action'},
+             'error': "Error validating tool 'terminal': Invalid parameters. Arguments: unparseable JSON"},
+        ]
+        invalid = copy.deepcopy(rejected)
+        invalid[1]['tool_call_id'] = 'different-call'
+        for trace, expected in ((rejected, True), (invalid, False), (events(), False)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as td:
+                report = {'status': 'patch_exported', 'execution_status': 'finished',
+                          'config': {'terminal_policy': {'enabled': True}}}
+                source = dict(self.api.source_manifest(), complete=True)
+                with patch.object(self.api, 'archive_source', return_value=source), \
+                        patch.object(self.api, 'archive_outputs', return_value={'files': []}):
+                    self.api.finish_conversation(Mock(), 'c' * 64, trace, Path(td), [], report)
+                saved = json.loads((Path(td) / 'terminal-source.json').read_text())
+                self.assertIs(saved['complete'], expected)
+                self.assertEqual(bool(saved['omissions']), not expected)
+
+    def test_budget_prompt_is_explicit_only_for_new_transport(self):
+        row = {'problem_statement': 'Original issue remains byte-for-byte.'}
+        cfg = {'agent_timeout_seconds': 300, 'model_transport': 'host-relay-v1'}
+        clock = self.api.task_budget_clock('2023-11-15T06:13:20+08:00', 300)
+        legacy = self.api.task_prompt(row, {'agent_timeout_seconds': 300}, None)
+        bounded = self.api.task_prompt(row, cfg, clock)
+        self.assertNotIn('300 秒', legacy)
+        self.assertIn('300 秒', bounded)
+        self.assertIn(str(clock['hard_deadline_unix_seconds']), bounded)
+        self.assertIn('针对性测试', bounded)
+        self.assertTrue(bounded.endswith(row['problem_statement']))
+
     def test_total_deadline_cannot_be_extended_by_recent_events(self):
         cfg = {'agent_timeout_seconds': 600, 'idle_timeout_seconds': 300}
         self.assertIsNone(self.api.execution_deadline_reason(0, 299, 300, cfg))
@@ -353,8 +388,8 @@ class RunGoldTaskTests(unittest.TestCase):
             except Exception:
                 order.append('swallowed_by_sdk')
         conversation.run.side_effect = sdk_wait
-        with self.assertRaisesRegex(RuntimeError, 'deadline'):
-            self.api.run_agent_phase(conversation, 'prompt', {'agent_timeout_seconds': 300}, report, [],
+        with self.assertRaisesRegex(RuntimeError, '截止时间'):
+            self.api.run_agent_phase(conversation, lambda: 'prompt', {'agent_timeout_seconds': 300}, report, [],
                                      lambda: order.append('abort'))
         self.assertEqual(order, ['abort'])
         conversation.state.refresh_from_server.assert_not_called()
@@ -365,8 +400,8 @@ class RunGoldTaskTests(unittest.TestCase):
         conversation.run.side_effect = RuntimeError('earlier remote error')
         conversation.state.refresh_from_server.side_effect = self.api.AgentDeadlineExceeded('AgentWallClockTimeout')
         abort = Mock()
-        with self.assertRaisesRegex(RuntimeError, 'deadline'):
-            self.api.run_agent_phase(conversation, 'prompt', {'agent_timeout_seconds': 300}, {}, [], abort)
+        with self.assertRaisesRegex(RuntimeError, '截止时间'):
+            self.api.run_agent_phase(conversation, lambda: 'prompt', {'agent_timeout_seconds': 300}, {}, [], abort)
         abort.assert_called_once_with()
         conversation.state.refresh_from_server.assert_called_once_with()
 
@@ -379,8 +414,8 @@ class RunGoldTaskTests(unittest.TestCase):
                 conversation.run.side_effect = error
                 abort = Mock()
                 report = {}
-                with self.assertRaisesRegex(RuntimeError, 'deadline'):
-                    self.api.run_agent_phase(conversation, 'prompt',
+                with self.assertRaisesRegex(RuntimeError, '截止时间'):
+                    self.api.run_agent_phase(conversation, lambda: 'prompt',
                         {'agent_timeout_seconds': 300, 'model_transport': 'host-relay-v1'}, report, [], abort)
                 abort.assert_called_once_with()
                 conversation.state.refresh_from_server.assert_not_called()
@@ -392,7 +427,7 @@ class RunGoldTaskTests(unittest.TestCase):
             try:
                 time.sleep(2)
             except Exception:
-                self.fail('SDK-style Exception handler must not swallow the deadline')
+                self.fail('SDK 风格的 Exception 处理器不得吞掉截止时间异常')
         conversation.run.side_effect = wait
         def deadline(*args):
             raise self.api.AgentDeadlineExceeded('AgentWallClockTimeout')
@@ -401,8 +436,8 @@ class RunGoldTaskTests(unittest.TestCase):
         started = time.monotonic()
         try:
             signal.setitimer(signal.ITIMER_REAL, 0.05)
-            with self.assertRaisesRegex(RuntimeError, 'deadline'):
-                self.api.run_agent_phase(conversation, 'prompt', {'agent_timeout_seconds': 300}, {}, [], abort)
+            with self.assertRaisesRegex(RuntimeError, '截止时间'):
+                self.api.run_agent_phase(conversation, lambda: 'prompt', {'agent_timeout_seconds': 300}, {}, [], abort)
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
@@ -448,16 +483,109 @@ class RunGoldTaskTests(unittest.TestCase):
         self.assertIsNone(workspace._container_id)
         conversation.close.assert_not_called()
 
-    def test_budget_prompt_is_explicit_only_for_new_transport(self):
-        row = {'problem_statement': 'Original issue remains byte-for-byte.'}
-        legacy = self.api.task_prompt(row, {'agent_timeout_seconds': 300})
-        bounded = self.api.task_prompt(row, {'agent_timeout_seconds': 300, 'model_transport': 'host-relay-v1'})
-        self.assertNotIn('300 seconds', legacy)
-        self.assertIn('300 seconds', bounded)
-        self.assertIn('targeted tests', bounded)
-        self.assertTrue(bounded.endswith(row['problem_statement']))
+    def test_bounded_agent_sends_the_saved_prompt_dated_from_agent_start(self):
+        row = {'problem_statement': 'Original issue 脚注\r\nLast line.\n\t'}
+        for budget, reserve, finish_by, deadline in ((300, 60, 1700000240, 1700000300),
+                (37, 7, 1700000030, 1700000037), (600, 60, 1700000540, 1700000600)):
+            with self.subTest(budget=budget), tempfile.TemporaryDirectory() as td:
+                output = Path(td)
+                cfg = {'agent_timeout_seconds': budget, 'model_transport': 'host-relay-v1'}
+                report = {'started_at': '2023-11-15T05:13:20+08:00',
+                          'agent_started_at': '2023-11-15T06:13:20.925000+08:00'}
+                sent = []
 
-    @unittest.skipUnless(importlib.util.find_spec('openhands'), 'Requires pinned .venv-openhands SDK')
+                def receive_message(message):
+                    path = output / 'issue.md'
+                    saved = path.read_bytes() if path.is_file() else None
+                    sent.append((message, saved, report.get('task_prompt_sha256')))
+
+                conversation = Mock()
+                conversation.send_message.side_effect = receive_message
+                conversation.state.execution_status.value = 'finished'
+                self.api.run_agent_phase(conversation,
+                    lambda: self.api.prepare_task_prompt(row, cfg, report, output), cfg, report, [], self.fail)
+
+                self.assertEqual(len(sent), 1)
+                message, raw, digest = sent[0]
+                self.assertIsNotNone(raw, '带时间信息的提示词必须在 SDK 接收前保存')
+                self.assertEqual(message.encode('utf-8'), raw)
+                self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
+                self.assertTrue(raw.endswith('\n\nOriginal issue 脚注\r\nLast line.\n\t'.encode('utf-8')))
+                self.assertIn(str(finish_by), message)
+                self.assertIn(str(deadline), message)
+                self.assertEqual(report['agent_budget_clock'], {'start_unix_seconds': 1700000000,
+                    'finalization_reserve_seconds': reserve, 'finish_by_unix_seconds': finish_by,
+                    'hard_deadline_unix_seconds': deadline})
+                self.assertEqual(report['task_prompt_version'], 'coding-gold-budget-prompt-v5')
+                self.assertEqual(report['termination_reason'], 'completed')
+                self.assertEqual(row, {'problem_statement': 'Original issue 脚注\r\nLast line.\n\t'})
+                conversation.run.assert_called_once_with(timeout=budget)
+
+    def test_legacy_agent_sends_the_original_prompt_without_a_budget_clock(self):
+        row = {'problem_statement': 'Original issue remains byte-for-byte.\r\n'}
+        expected = ('修复仓库 /testbed 中的以下问题。检查代码、实现修复并运行相关本地测试。'
+                    '现有测试环境使用 /opt/miniconda3/envs/testbed/bin/python。不要提交 Git commit。'
+                    '不要获取外部解答或参考补丁。将最终修改保留在工作树中。'
+                    '面向人的说明和最终总结使用简体中文；以下官方问题原文保持原样。'
+                    '\n\nOriginal issue remains byte-for-byte.\r\n')
+        cfg, report = {'agent_timeout_seconds': 300}, {}
+        conversation = Mock()
+        conversation.state.execution_status.value = 'finished'
+        with tempfile.TemporaryDirectory() as td:
+            output = Path(td)
+            self.api.run_agent_phase(conversation,
+                lambda: self.api.prepare_task_prompt(row, cfg, report, output), cfg, report, [], self.fail)
+            self.assertTrue((output / 'issue.md').is_file())
+            self.assertEqual((output / 'issue.md').read_bytes(), expected.encode('utf-8'))
+        conversation.send_message.assert_called_once_with(expected)
+        self.assertNotIn('agent_budget_clock', report)
+        self.assertEqual(report['task_prompt_version'], 'coding-gold-task-prompt-v2')
+
+    def test_guard_hit_cannot_be_hidden_by_a_fast_finished_state(self):
+        conversation = Mock()
+        conversation.state.execution_status.value = 'finished'
+        report = {'execution_guard': {'reason': 'RepeatedUnfinishedCommand'}}
+        abort = Mock()
+        with self.assertRaisesRegex(RuntimeError, '停止'):
+            self.api.run_agent_phase(conversation, lambda: 'prompt', {'agent_timeout_seconds': 300}, report, [], abort)
+        abort.assert_called_once_with()
+        conversation.state.refresh_from_server.assert_not_called()
+        self.assertEqual(report['termination_reason'], 'RepeatedUnfinishedCommand')
+
+    def test_uncreated_auxiliary_output_directory_is_not_a_copy_failure(self):
+        trace = events()
+        trace[1]['observation']['full_output_save_dir'] = '/workspace/conversations/abc/observations'
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(self.api.subprocess, 'run', return_value=SimpleNamespace(returncode=3, stdout='')), \
+                patch.object(self.api.subprocess, 'Popen') as copy:
+            result = self.api.archive_outputs('container', trace, Path(td), [])
+        copy.assert_not_called()
+        self.assertEqual(result['omissions'], [])
+        self.assertEqual(result['not_needed'][0]['reason'], 'output_directory_not_created')
+
+    def test_archive_probe_failure_is_not_silently_treated_as_missing(self):
+        trace = events()
+        trace[1]['observation']['full_output_save_dir'] = '/workspace/conversations/abc/observations'
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(self.api.subprocess, 'run', return_value=SimpleNamespace(returncode=125, stdout='')), \
+                patch.object(self.api.subprocess, 'Popen') as copy:
+            result = self.api.archive_outputs('container', trace, Path(td), [])
+        copy.assert_not_called()
+        self.assertEqual(result['omissions'][0]['reason'], 'output_directory_probe_failed')
+
+    def test_missing_referenced_or_large_output_is_not_marked_unnecessary(self):
+        for text in ('<response clipped>The complete output has been saved to /workspace/conversations/abc/observations/output.txt',
+                     'x' * 30_001):
+            trace = events()
+            trace[1]['observation']['full_output_save_dir'] = '/workspace/conversations/abc/observations'
+            trace[1]['observation']['content'] = [{'type': 'text', 'text': text}]
+            with self.subTest(length=len(text)), tempfile.TemporaryDirectory() as td, \
+                    patch.object(self.api.subprocess, 'run', return_value=SimpleNamespace(returncode=3, stdout='')):
+                result = self.api.archive_outputs('container', trace, Path(td), [])
+                self.assertEqual(result['not_needed'], [])
+                self.assertEqual(result['omissions'][0]['reason'], 'expected_output_directory_missing')
+
+    @unittest.skipUnless(importlib.util.find_spec('openhands'), '需要锁定的 .venv-openhands SDK')
     def test_relay_conversation_disables_title_in_real_sdk_creation_payload(self):
         import httpx
         from openhands.sdk import Agent, LLM, RemoteConversation, Tool
@@ -513,7 +641,7 @@ class RunGoldTaskTests(unittest.TestCase):
         self.assertTrue(conversation.delete_on_close)
         self.assertIs(report['autotitle'], False)
 
-    @unittest.skipUnless(importlib.util.find_spec('openhands'), 'Requires pinned .venv-openhands SDK')
+    @unittest.skipUnless(importlib.util.find_spec('openhands'), '需要锁定的 .venv-openhands SDK')
     def test_legacy_conversation_keeps_factory_defaults(self):
         import openhands.sdk
         agent, workspace, callback = object(), object(), lambda event: None

@@ -1,4 +1,4 @@
-"""Loaded once by the pinned frozen server before its API becomes healthy."""
+"""锁定的冻结服务端在 API 就绪前加载一次。"""
 from contextvars import ContextVar
 import hashlib
 import json
@@ -35,14 +35,14 @@ def attach(original):
         original(terminal)
         with lock:
             if pane_count >= POLICY['source_max_panes']:
-                raise RuntimeError('Terminal source pane limit reached')
+                raise RuntimeError('终端来源窗格数已达上限')
             pane_count += 1
             folder = root / ('pane-%04d' % pane_count)
             folder.mkdir(mode=0o700)
         terminal._eval_source = folder
         tty = terminal.pane.cmd('display-message', '-p', '#{pane_tty}').stdout[0]
         if not re.fullmatch(r'/dev/pts/[0-9]+', tty):
-            raise RuntimeError('Terminal source tty unavailable')
+            raise RuntimeError('终端来源 tty 不可用')
         pty_capture.write_json(
             folder / 'pane.json', {'tty': tty, 'fence': '__EVAL_CUT_' + uuid.uuid4().hex + '__'}
         )
@@ -57,12 +57,12 @@ def attach(original):
         )
         result = terminal.pane.cmd('pipe-pane', '-O', command)
         if result.stderr:
-            raise RuntimeError('Cannot attach terminal source collector')
+            raise RuntimeError('无法接入终端源采集器')
         deadline = time.monotonic() + 3
         while not (folder / 'state.json').is_file() and time.monotonic() < deadline:
             time.sleep(0.02)
         if not (folder / 'state.json').is_file():
-            raise RuntimeError('Terminal source collector did not start')
+            raise RuntimeError('终端源采集器未启动')
 
     return initialize
 
@@ -83,13 +83,13 @@ def require_source(original):
         global actions
         pane = getattr(session.terminal, '_eval_source', None)
         if pane is None or session.terminal.pane.cmd('display-message', '-p', '#{pane_pipe}').stdout != ['1']:
-            raise RuntimeError('Required terminal source stream unavailable')
+            raise RuntimeError('所需终端源数据流不可用')
         ids = action_ids.get()
         if ids is None or any(not isinstance(i, str) or len(i.encode()) > 256 for i in ids):
-            raise RuntimeError('Required terminal action identity unavailable')
+            raise RuntimeError('所需终端动作身份标识不可用')
         with lock:
             if actions >= POLICY['source_max_actions']:
-                raise RuntimeError('Terminal source action index limit reached')
+                raise RuntimeError('终端来源动作索引已达上限')
             actions += 1
             with (root / 'actions.jsonl').open('a') as log:
                 print(json.dumps({'pane': pane.name, 'action_id': ids[0], 'tool_call_id': ids[1]}), file=log)
@@ -108,8 +108,8 @@ def install():
     TerminalSession.execute = require_source(TerminalSession.execute)
     for cls in (ObservationEvent, AgentErrorEvent, UserRejectObservation):
         cls.to_llm_message = wrap_message(cls.to_llm_message, POLICY['view_max_utf8_bytes'])
-    # Fail startup before a model request if the binary, image Python, tmux
-    # extension, rendered view or cut/drain contract is incompatible.
+    # 如果二进制、镜像 Python、tmux 扩展、渲染视图或截断排空契约
+    # 不兼容，则在模型请求前使启动失败。
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         tool = TerminalExecutor(working_dir='/tmp', terminal_type='tmux')
@@ -123,12 +123,12 @@ def install():
                 observation=obs,
             )
             if 'source-probe' not in event.to_llm_message().content[0].text:
-                raise RuntimeError('SDK terminal preflight rendering failed')
+                raise RuntimeError('SDK 终端预检渲染失败')
             pty_capture.finish(root)
             pane = root / 'pane-0001'
             receipt = json.loads((pane / 'state.json').read_text())
             if not receipt['fenced'] or b'source-probe' not in (pane / 'stream.pty').read_bytes():
-                raise RuntimeError('SDK terminal PTY capture or drain preflight failed')
+                raise RuntimeError('SDK 终端 PTY 采集或排空预检失败')
         finally:
             action_ids.reset(token)
             tool.close()

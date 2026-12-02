@@ -1,4 +1,4 @@
-"""All runs, humans, model responses and gold labels here are temporary fixtures."""
+"""此处所有运行、人员、模型响应和黄金标签均为临时测试样例。"""
 import copy
 import importlib
 import importlib.util
@@ -40,8 +40,8 @@ class CalibrateJudgeTests(unittest.TestCase):
         cls.mapping = {r['instance_id']: str(test_run(cls.root / 'runs', r)) for r in rows}
         for index, run_dir in enumerate(cls.mapping.values()):
             if index == 1:
-                # Official grading may appear after making a calibration. Start
-                # with a patch-exported source for which no invocation exists.
+                # 校准完成后可能出现官方判分结果。初始来源已导出补丁，
+                # 但尚不存在官方调用记录。
                 path = Path(run_dir) / 'run.json'
                 metadata = json.loads(path.read_text())
                 metadata.update(status='patch_exported', container_cleanup='passed')
@@ -50,7 +50,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             events = json_lines(events_path)
             events[1]['observation']['content'] = [{'type': 'text', 'text': 'Synthetic check failed.'}]
             if index == 0:
-                # SDK save-directory configuration does not mean native text was omitted.
+                # SDK 保存目录配置不意味着原生文本被省略。
                 events[1]['observation']['full_output_save_dir'] = '/tmp/synthetic-test-output'
             write_lines(events_path, events)
         write_json(cls.root / 'run-map.json', cls.mapping)
@@ -99,11 +99,11 @@ class CalibrateJudgeTests(unittest.TestCase):
             run = next(iter(self.mapping.values()))
             plan = policy.Admission([(run, judge_run.CONFIG_PATH)], purpose='pilot', calibration=output)
             plan.check(run, judge_run.CONFIG_PATH)
-            # Current calibration must be checked at the last paid boundary, even
-            # when all previously indexed bytes remain intact.
+            # 即使所有已索引字节保持不变，也必须在最后付费边界
+            # 重新检查当前校准。
             extra = output / 'new-unbound-file'
             extra.write_text('added after admission')
-            with self.assertRaisesRegex(ValueError, 'inventory'):
+            with self.assertRaisesRegex(ValueError, 'inventory|清单'):
                 plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
             extra.unlink()
             other = Path(list(self.mapping.values())[1])
@@ -112,17 +112,17 @@ class CalibrateJudgeTests(unittest.TestCase):
             grading.mkdir()
             try:
                 write_json(grading / 'invocation.json', {})
-                with self.assertRaisesRegex(ValueError, 'differ|changed|source|identity|checksum'):
+                with self.assertRaisesRegex(ValueError, 'differ|changed|source|identity|checksum|不一致|发生变化|来源|源文件|标识|校验值'):
                     plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
             finally:
                 shutil.rmtree(grading)
             plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
             different = Path(td) / 'different.json'
             different.write_bytes(judge_run.CONFIG_PATH.read_bytes() + b' ')
-            with self.assertRaisesRegex(ValueError, 'condition|calibration'):
+            with self.assertRaisesRegex(ValueError, 'condition|calibration|条件|校准'):
                 policy.Admission([(run, different)], purpose='pilot', calibration=output)
             (output / 'calibration.json').write_bytes(b'{}')
-            with self.assertRaisesRegex(ValueError, 'changed'):
+            with self.assertRaisesRegex(ValueError, 'changed|发生变化'):
                 plan.check(run, judge_run.CONFIG_PATH)
 
     def test_pilot_models_match_calibration_for_live_and_cached_results(self):
@@ -188,7 +188,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             manifest = json.loads((root / 'forged-gold/manifest.json').read_text())
             manifest['files_sha256']['gold-labels.jsonl'] = digest(root / 'forged-gold/gold-labels.jsonl')
             write_json(root / 'forged-gold/manifest.json', manifest)
-            with self.assertRaisesRegex(ValueError, 'gold|Gold|adjudicat'):
+            with self.assertRaisesRegex(ValueError, '黄金|仲裁'):
                 self.api.build(root / 'forged-gold', self.root / 'judge-map.json', root / 'bad')
             self.assertFalse((root / 'bad').exists())
 
@@ -219,7 +219,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             manifest['files_sha256']['receipt.json'] = digest(root / 'hit/receipt.json')
             manifest['mode'] = 'live'
             write_json(root / 'hit/manifest.json', manifest)
-            with self.assertRaisesRegex(ValueError, 'receipt'):
+            with self.assertRaisesRegex(ValueError, 'receipt|回执'):
                 self.api.build(self.root / 'gold', root / 'map.json', root / 'bad')
 
     def test_pilot_rederives_verified_gold_map_and_rejects_edited_pass(self):
@@ -236,7 +236,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             manifest['calibration_pass'] = True
             manifest['files_sha256']['calibration.json'] = digest(root / 'partial/calibration.json')
             write_json(root / 'partial/manifest.json', manifest)
-            with self.assertRaisesRegex(ValueError, 'calibration|Calibration'):
+            with self.assertRaisesRegex(ValueError, 'calibration|Calibration|校准'):
                 policy.Admission([(self.mapping[key], judge_run.CONFIG_PATH)], purpose='pilot', calibration=root / 'partial')
 
     def test_wrong_manifest_model_fewshot_or_request_binding_rejected(self):
@@ -285,7 +285,7 @@ class CalibrateJudgeTests(unittest.TestCase):
     def test_analysis_cannot_be_written_inside_a_source_run(self):
         output = Path(next(iter(self.mapping.values()))) / 'forbidden-calibration'
         try:
-            with self.assertRaisesRegex(ValueError, 'source'):
+            with self.assertRaisesRegex(ValueError, '来源|源文件|源目录'):
                 self.api.build(self.root / 'gold', self.root / 'judge-map.json', output)
             self.assertFalse(output.exists())
         finally:
@@ -310,7 +310,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             write_json(root / 'abstention/manifest.json', result)
             mapping[key] = str(root / 'abstention')
             write_json(root / 'map.json', mapping)
-            with self.assertRaisesRegex(ValueError, 'incomplete|review|evidence'):
+            with self.assertRaisesRegex(ValueError, '不完整|复核|证据'):
                 self.api.build(self.root / 'gold', root / 'map.json', root / 'bad')
             self.assertFalse((root / 'bad').exists())
 

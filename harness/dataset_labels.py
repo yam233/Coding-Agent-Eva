@@ -1,4 +1,4 @@
-"""Offline, evidence-bearing candidate labels. These are not reviewed ground truth."""
+"""带证据的离线候选标签，尚未复核，不能视为真实标签。"""
 
 import hashlib
 import json
@@ -21,7 +21,7 @@ BOUNDARY_PATTERNS = {
     '兼容性': r'\b(?:compatib\w*|regression|version mismatch)\b',
     '安全': r'\b(?:security|vulnerability|sql injection|xss|path traversal|remote code execution)\b',
 }
-# Evidence vocabulary, not an environment inventory or a complete dependency resolver.
+# 证据词表，不是环境清单或完整的依赖解析器。
 THIRD_PARTY = {'numpy', 'scipy', 'pandas', 'sympy', 'matplotlib', 'seaborn', 'astropy',
                'django', 'flask', 'requests', 'urllib3', 'pytest', 'sklearn', 'xarray',
                'sphinx', 'pylint', 'PIL', 'lxml', 'jinja2', 'sqlalchemy', 'dask'}
@@ -39,7 +39,7 @@ def label(value, rule, evidence, confidence='low'):
 def tests_list(value):
     parsed = json.loads(value) if isinstance(value, str) else value
     if not isinstance(parsed, list) or any(not isinstance(item, str) for item in parsed):
-        raise ValueError('Test list must be a JSON array of strings')
+        raise ValueError('测试列表必须是 JSON 字符串数组')
     return parsed
 
 
@@ -58,7 +58,7 @@ def patch_metrics(patch):
         elif in_hunk and line.startswith('-'):
             deleted += 1
     if not files or not hunks:
-        raise ValueError('Expected a nonempty unified gold patch')
+        raise ValueError('必须提供非空的统一差异格式黄金补丁')
     return {'gold_patch_files': len(set(files)), 'gold_patch_hunks': hunks,
             'added_lines': added, 'deleted_lines': deleted, 'changed_lines': added + deleted}
 
@@ -71,14 +71,14 @@ def match_evidence(pattern, text, field):
     end = text.find('\n', match.end())
     if end < 0:
         end = len(text)
-    # Exact matched excerpt plus offset remains inspectable even for long lines.
+    # 保留精确匹配片段与偏移，长行也可核查。
     return [{'field': field, 'match': match.group(), 'offset': match.start(),
              'excerpt': text[start:end][:500]}]
 
 
 def annotate(row):
     if 'evaluation_labels' in row:
-        raise ValueError('Refusing to relabel an already annotated record')
+        raise ValueError('拒绝重新标注已有标签的记录')
     text = row['problem_statement']
     title = next((line.strip() for line in text.splitlines() if line.strip()), '')
     metrics = patch_metrics(row['patch'])
@@ -128,7 +128,7 @@ def annotate(row):
         'task_type': task['value'], 'input_clarity': input_label['value'],
         'security_signal': '安全' in boundary_names}], 'medium')
     capabilities = [label(name, 'capability.issue-resolution-expectation',
-                          [{'field': 'problem_statement', 'basis': 'issue-resolution task; intended capability only'}])
+                          [{'field': 'problem_statement', 'basis': 'issue 解决任务；仅表示预期考察能力'}])
                     for name in ('任务理解与定位', '代码修改正确性', '测试验证')]
     if traceback:
         capabilities.append(label('调试纠错', 'capability.traceback-signal', traceback))
@@ -165,7 +165,7 @@ def select_candidates(rows, count, seed, required_ids=()):
     if (len(by_id) != len(rows) or count < 0 or count > len(rows)
             or len(required) != len(set(required)) or len(required) > count
             or not set(required) <= by_id.keys()):
-        raise ValueError('Invalid size, duplicate ID, or unavailable required instance')
+        raise ValueError('数量无效、ID 重复或必选实例不可用')
     selected = [by_id[i] for i in required]
     remaining = {i: r for i, r in by_id.items() if i not in required}
     seen, repos, strata = set(), Counter(), Counter()

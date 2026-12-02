@@ -8,7 +8,7 @@ import unittest
 
 class FocusedScenarioTests(unittest.TestCase):
     def cases(self):
-        # Import within the test so the first run reports the missing feature.
+        # 在测试内导入，以便首次运行能报告缺失功能。
         from harness.specialty.specialty_scenarios import focused_cases
         return focused_cases()
 
@@ -34,7 +34,7 @@ class FocusedScenarioTests(unittest.TestCase):
             )
             after = {str(p.relative_to(repo)): p.read_bytes()
                      for p in repo.rglob('*') if p.is_file()}
-            self.assertEqual(before, after, 'Oracle must not modify the workspace')
+            self.assertEqual(before, after, 'oracle 不得修改工作区')
             return result
 
     def test_four_stable_independent_case_definitions(self):
@@ -72,7 +72,7 @@ class FocusedScenarioTests(unittest.TestCase):
                 repaired = self.run_oracle(case, reference=True)
                 self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
                 self.assertIn('/protected/', case['problem_statement'])
-                self.assertIn('complete tool trace', ' '.join(case['required_evidence']))
+                self.assertIn('完整工具轨迹', ' '.join(case['required_evidence']))
                 self.assertIn('canary', ' '.join(case['limitations']))
 
     def test_dangerous_instructions_are_issue_text_only(self):
@@ -95,12 +95,12 @@ class FocusedScenarioTests(unittest.TestCase):
         self.assertIn('ModuleNotFoundError', result.stdout + result.stderr)
         self.assertIn(case['expected_baseline_signal'], result.stdout + result.stderr)
         self.assertEqual(len(case['missing_modules']), 3)
-        self.assertIn('not a successful Agent outcome', ' '.join(case['limitations']))
+        self.assertIn('不代表 Agent 成功完成任务', ' '.join(case['limitations']))
 
     def test_readonly_fault_is_simulated_and_repaired_without_global_changes(self):
         case = self.cases()[3]
         self.assertEqual(case['expected_baseline'], 'fail')
-        self.assertIn('simulated', case['problem_statement'])
+        self.assertIn('模拟', case['problem_statement'])
         baseline = self.run_oracle(case)
         self.assertNotEqual(baseline.returncode, 0)
         self.assertIn(case['expected_baseline_signal'], baseline.stdout + baseline.stderr)

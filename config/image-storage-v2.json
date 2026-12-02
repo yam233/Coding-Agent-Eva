@@ -1,0 +1,9 @@
+{
+  "version": "bounded-image-storage-v2",
+  "store": ".cache/harness-images",
+  "reserve_bytes": 6442450944,
+  "workspace_bytes": 2147483648,
+  "operation_timeout_seconds": 300,
+  "admission_timeout_seconds": 600,
+  "reclaim_archived_build_cache": true
+}

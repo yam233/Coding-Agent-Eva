@@ -1,4 +1,4 @@
-"""Verify a saved response against its original case and condition before replay."""
+"""回放前，按原始用例和条件验证已保存响应。"""
 from pathlib import Path
 
 from harness.grading.judge import cache
@@ -16,31 +16,31 @@ def replay_binding(source, prepared, manifest):
     folder = source.parent if source.is_file() else source
     response_path = folder / 'response.json' if source.is_dir() else source
     if response_path.stat().st_size > manifest['max_response_bytes']:
-        raise ValueError('Replay response exceeds the configured byte limit')
+        raise ValueError('回放响应超出配置的字节上限')
     if not (folder / 'manifest.json').exists():
         raw = _read(source)
         if isinstance(raw, dict) and (raw.keys() & {'cache_key', 'wire_sha256', 'input_sha256', 'identity', 'origin',
                                                    'condition', 'source_run_dir', 'judge_config_sha256'}):
-            raise ValueError('Replay with provenance requires its verified result bundle')
+            raise ValueError('有来源记录的回放必须使用其已验证结果包')
         return {'path': str(source), 'sha256': digest(source), 'kind': 'parser_exercise', 'model_answer': False}
     old = verify_bundle(folder)
     if source not in (folder, folder / 'response.json'):
-        raise ValueError('Replay must select the bound response.json')
+        raise ValueError('回放必须选择绑定的 response.json')
     if (old.get('stage') != 'judge_result' or old.get('mode') not in ('live', 'replay', 'cache_reused')
             or any(old.get(k) != manifest[k] for k in ('identity', 'source_run_dir', 'judge_config_sha256',
                     'model_id', 'prompt_version', 'prompt_sha256', 'input_sha256'))
             or any(old[k] != manifest[k] for k in ('cache_key', 'wire_sha256', 'condition') if k in old)
             or any(_read(folder / f) != _read(prepared / f) for f in ('task.json', 'evidence.json', 'request.json'))):
-        raise ValueError('Replay bundle differs from prepared case or condition')
+        raise ValueError('回放产物包与已准备的用例或条件不一致')
     source = folder / 'response.json'
     if 'response.json' not in old['files_sha256']:
-        raise ValueError('Missing bound replay response')
+        raise ValueError('缺少已绑定的回放响应')
     model_answer = False
     if 'condition' in old and old['mode'] in ('live', 'cache_reused'):
         receipt = _read(folder / 'receipt.json')
         if (receipt['mode'] != old['mode'] or receipt['cache_key'] != manifest['cache_key']
                 or receipt['transport_attempted'] is not (old['mode'] == 'live')):
-            raise ValueError('Replay execution receipt differs from prepared request')
+            raise ValueError('回放执行回执与已准备请求不一致')
         if receipt['origin'] is not None:
             cache.verify_origin(receipt['origin'], _read(source), manifest['cache_key'])
             model_answer = True

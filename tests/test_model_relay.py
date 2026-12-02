@@ -1,4 +1,4 @@
-"""Exercise the real local HTTP relay without calling an external model."""
+"""验证真实的本地 HTTP 转发，不调用外部模型。"""
 
 import hashlib
 import importlib.util
@@ -18,7 +18,7 @@ from unittest.mock import patch
 HTTPX_AVAILABLE = importlib.util.find_spec('httpx') is not None
 
 
-@unittest.skipUnless(HTTPX_AVAILABLE, 'Run relay transport tests with .venv-openhands Python (httpx lock)')
+@unittest.skipUnless(HTTPX_AVAILABLE, '请使用 .venv-openhands Python 运行转发传输测试（锁定 httpx）')
 class ModelRelayTests(unittest.TestCase):
     def setUp(self):
         from harness.runtime.model_relay import ModelRelay
@@ -47,7 +47,7 @@ class ModelRelayTests(unittest.TestCase):
                 try:
                     super().handle()
                 except (ConnectionResetError, BrokenPipeError):
-                    pass  # Cancellation/size-limit tests deliberately close connections.
+                    pass  # 取消和大小限制测试会有意关闭连接。
 
             def do_HEAD(self):
                 owner.head_requests.append({'path': self.path, 'headers': dict(self.headers),
@@ -359,7 +359,7 @@ class ModelRelayTests(unittest.TestCase):
         self.head_delay = 1
         with self.relay(request_budget_seconds=2) as relay:
             started = time.monotonic()
-            with self.assertRaisesRegex(RuntimeError, 'connection probe failed'):
+            with self.assertRaisesRegex(RuntimeError, '连接探测失败'):
                 relay.probe_connection(timeout_seconds=0.15)
             self.assertLess(time.monotonic() - started, 0.5)
             self.assertEqual(relay.summary()['requests'], 0)
@@ -391,8 +391,8 @@ class ModelRelayTests(unittest.TestCase):
             client.join(timeout=0.5)
             self.assertFalse(client.is_alive())
             self.assertLess(time.monotonic() - started, 0.8)
-            self.assertEqual(errors, ['Model transport connection probe failed; inspect local diagnostics'])
-            with self.assertRaisesRegex(RuntimeError, 'not available'):
+            self.assertEqual(errors, ['模型传输连接探测失败；请检查本地诊断记录'])
+            with self.assertRaisesRegex(RuntimeError, '不可用'):
                 relay.probe_connection(timeout_seconds=1)
             self.assertEqual(relay.summary()['requests'], 0)
         self.assertEqual(len(self.head_requests), 1)

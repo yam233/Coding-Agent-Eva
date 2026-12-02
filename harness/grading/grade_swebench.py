@@ -1,4 +1,4 @@
-"""Invoke the unmodified official SWE-bench CLI in a fresh grading directory."""
+"""在新的判分目录中调用未经修改的官方 SWE-bench CLI。"""
 
 import argparse
 from datetime import datetime
@@ -20,28 +20,28 @@ def main():
     run_dir = args.run_dir.resolve()
     run = json.loads((run_dir / 'run.json').read_text())
     if run['status'] != 'patch_exported' or run.get('container_cleanup') != 'passed':
-        raise RuntimeError('Run did not export a patch and clean up successfully')
+        raise RuntimeError('运行未成功导出补丁并完成清理')
     cfg = run['config']
     if version('swebench') != cfg['swebench_version']:
-        raise RuntimeError('Official grader version does not match the run configuration')
+        raise RuntimeError('官方判分器版本与运行配置不匹配')
     dataset = ROOT / cfg['derived_dataset']
     for name, expected in run['dataset_manifest']['files_sha256'].items():
         if hashlib.sha256((dataset / name).read_bytes()).hexdigest() != expected:
-            raise RuntimeError(f'Dataset integrity check failed: {name}')
+            raise RuntimeError(f'数据集完整性校验失败：{name}')
     pred, = [json.loads(line) for line in (run_dir / 'predictions.jsonl').read_text().splitlines()]
     if pred['instance_id'] != run['instance_id']:
-        raise RuntimeError('Prediction instance differs from execution instance')
+        raise RuntimeError('预测实例与执行实例不一致')
     if hashlib.sha256(pred['model_patch'].encode()).hexdigest() != run['patch_sha256']:
-        raise RuntimeError('Prediction patch differs from exported agent patch')
+        raise RuntimeError('预测补丁与 Agent 导出的补丁不一致')
 
     def inspect(ref):
         return json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True))[0]
 
     image = inspect(cfg['official_image'])
     if image['Architecture'] != 'amd64':
-        raise RuntimeError('Official task image must be amd64')
-    # The official CLI accepts tags, not digest references. Give the already verified
-    # digest a local alias and verify the alias ID before letting the CLI reuse it.
+        raise RuntimeError('官方任务镜像必须使用 amd64 架构')
+    # 官方 CLI 接受标签，不接受摘要引用。为已验证的摘要设置本地别名，
+    # 在允许 CLI 复用前先验证别名 ID。
     image_tag = 'harness-' + cfg['official_image'].split('sha256:')[1][:16]
     from swebench.harness.test_spec.test_spec import make_test_spec
     row, = [json.loads(line) for line in (dataset / 'evaluation.jsonl').read_text().splitlines()
@@ -49,9 +49,9 @@ def main():
     spec = make_test_spec(row, namespace='swebench', instance_image_tag=image_tag)
     subprocess.run(['docker', 'tag', image['Id'], spec.instance_image_key], check=True)
     if inspect(spec.instance_image_key)['Id'] != image['Id']:
-        raise RuntimeError('Grader image alias verification failed')
+        raise RuntimeError('判分镜像别名校验失败')
     out = run_dir / 'grading'
-    out.mkdir()  # No accidental reuse of official cached results.
+    out.mkdir()  # 防止意外复用官方缓存结果。
     command = [sys.executable, '-m', 'swebench.harness.run_evaluation',
                '--dataset_name', str(dataset / 'evaluation.jsonl'), '--split', 'test',
                '--predictions_path', str(run_dir / 'predictions.jsonl'),
@@ -79,7 +79,7 @@ def main():
     reports = list((out / 'logs/run_evaluation').glob('**/report.json'))
     report['instance_reports'] = [str(p.relative_to(out)) for p in reports]
     report['finished_at'] = datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()
-    # A successful CLI exit alone does not prove that tests ran or the issue resolved.
+    # 仅凭 CLI 成功退出，不能证明测试已运行或问题已解决。
     if len(reports) == 1:
         result = json.loads(reports[0].read_text())[run['instance_id']]
         report['resolved'] = result['resolved']

@@ -1,4 +1,4 @@
-"""Standalone stdlib collector for tmux pipe-pane. Executed by the task image's Python."""
+"""tmux pipe-pane 的独立标准库采集器，由任务镜像中的 Python 执行。"""
 import hashlib
 import json
 import os
@@ -58,14 +58,14 @@ def collect(source, pane, limit, fence=b''):
 
 
 def finish(root):
-    # Write a random per-pane fence to the kernel PTY. Only a fence read by the
-    # collector establishes a clean cut; merely closing a pipe can discard queued data.
+    # 向内核 PTY 写入每个窗格独有的随机边界标记。只有采集器读取到
+    # 边界标记才能确立完整截断；仅关闭管道可能丢弃队列中的数据。
     deadline = time.monotonic() + 3
     waiting = []
     for pane in root.glob('pane-*'):
         info = json.loads((pane / 'pane.json').read_text())
         if not re.fullmatch(r'/dev/pts/[0-9]+', info['tty']):
-            raise ValueError('Invalid pane tty')
+            raise ValueError('窗格 tty 无效')
         if not json.loads((pane / 'state.json').read_text())['drained']:
             try:
                 fd = os.open(info['tty'], os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)

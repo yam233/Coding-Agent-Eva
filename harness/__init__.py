@@ -1,1 +1,1 @@
-"""Coding Agent evaluation Harness."""
+"""Coding Agent 评测框架。"""

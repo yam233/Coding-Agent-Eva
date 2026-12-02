@@ -72,7 +72,7 @@ class GoldAdjudicationTests(unittest.TestCase):
         self.assertFalse(template['cases'][0]['severe'])
         decisions = ready_decisions(self.api, comparison)
         decisions['cases'] = []
-        with self.assertRaisesRegex(ValueError, 'Missing'):
+        with self.assertRaisesRegex(ValueError, '缺少'):
             self.api.adjudicate(a, b, comparison, decisions, SHA)
         decisions = ready_decisions(self.api, comparison)
         choice = copy.deepcopy(b[0]['dimensions']['planning'])
@@ -142,15 +142,15 @@ class GoldAdjudicationTests(unittest.TestCase):
         a, b = reviews()
         comparison = compare_reviews(a, b, 'dual_human')
         decisions = ready_decisions(self.api, comparison)
-        with self.assertRaisesRegex(ValueError, 'hash'):
+        with self.assertRaisesRegex(ValueError, '哈希'):
             self.api.adjudicate(a, b, comparison, decisions, '0' * 64)
         tampered = copy.deepcopy(comparison)
         tampered['counts']['paired'] = 99
-        with self.assertRaisesRegex(ValueError, 'comparison'):
+        with self.assertRaisesRegex(ValueError, '比较'):
             self.api.adjudicate(a, b, tampered, decisions, SHA)
         decisions['cases'] = [{'instance_id': 'task-00', 'dimensions': {'planning': copy.deepcopy(a[0]['dimensions']['planning'])},
                                'rationale': 'No actual conflict', 'rubric_note': ''}]
-        with self.assertRaisesRegex(ValueError, 'Unexpected'):
+        with self.assertRaisesRegex(ValueError, '不应'):
             self.api.adjudicate(a, b, comparison, decisions, SHA)
 
     def test_draft_ai_or_early_adjudication_is_not_gold(self):

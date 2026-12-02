@@ -17,10 +17,22 @@ def policy():
 
 
 class ExecutionPolicyTests(unittest.TestCase):
+    def test_single_case_policy_disables_automatic_request_retries(self):
+        path = batch_run.ROOT / 'config/execution-gold30-v4.json'
+        value, binding = batch_run.load_execution_policy(path)
+        cfg = batch_run.apply_execution_policy({}, value)
+        self.assertEqual(cfg['request_max_attempts'], 1)
+        self.assertEqual(cfg['agent_timeout_seconds'], 300)
+        self.assertEqual(cfg['request_total_timeout_seconds'], 115)
+        self.assertEqual(cfg['evaluation_timeout_seconds'], 600)
+        self.assertEqual(value['image_prepare_timeout_seconds'], 600)
+        self.assertEqual(value['first_instances'], ['scikit-learn__scikit-learn-15535'])
+        self.assertEqual(binding['sha256'], batch_run.digest(path))
+
     def test_new_batches_bind_resource_limits_and_legacy_policy_stays_distinct(self):
         with tempfile.TemporaryDirectory() as td, patch.object(batch_run, '_build') as invoke:
             batch_run.build('registry', td)
-            bound, _ = batch_run.load_execution_policy(invoke.call_args.args[5])
+            bound, _ = batch_run.load_execution_policy(invoke.call_args.args[6])
         cfg = batch_run.apply_execution_policy({}, bound)
         self.assertEqual(cfg['resource_budget']['max_total_tokens'], 1_000_000)
         self.assertEqual(cfg['execution_policy_version'], 'execution-budget-v1')
@@ -41,6 +53,17 @@ class ExecutionPolicyTests(unittest.TestCase):
                     path.write_text(json.dumps(dict(content, **{key: value})))
                     with self.assertRaises(ValueError):
                         batch_run.load_execution_policy(path)
+
+    def test_verified_ustc_mirror_preserves_model_and_execution_limits(self):
+        original=json.loads((batch_run.ROOT/'config/execution-gold30-v4.json').read_text())
+        value=dict(original,apt_mirror='https://mirrors.ustc.edu.cn/ubuntu/')
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'policy.json';path.write_text(json.dumps(value))
+            actual,_=batch_run.load_execution_policy(path)
+            self.assertEqual(batch_run.apply_execution_policy({},actual),
+                             batch_run.apply_execution_policy({},original))
+            self.assertEqual(actual['model_request_max_attempts'],1)
+            self.assertEqual(actual['agent_timeout_seconds'],300)
 
     def test_policy_applies_short_budgets_without_mutating_fixed_model_parameters(self):
         with tempfile.TemporaryDirectory() as td:

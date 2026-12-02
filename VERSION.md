@@ -4,6 +4,23 @@
 
 ## 核心基线版本
 
+### 本地镜像存储策略
+
+- `bounded-image-storage-v2`，2026-12-02（Asia/Shanghai）：增加本地完整内容图快速归档、缺失驻留镜像的快速跳过、独立容量整理时限，以及已归档闲置环境的限定构建缓存闭链回收。配置为 [config/image-storage-v2.json](config/image-storage-v2.json)，每次执行绑定完整策略与源码哈希；保留v1历史记录。
+- 2026-12-02（Asia/Shanghai）v2容量修正：E9进一步计入首次Agent构建的BuildKit物化及二进制暂存，并绑定二进制配置哈希。E8在第14条准备完成后因执行前空间门槛停止，没有新增Agent运行；E9复用该现成镜像并引用此前13条终态结果，不改历史预算、轨迹或官方判分。
+- `bounded-image-storage-v1`，2026-12-02（Asia/Shanghai）：完整官方/Agent OCI 压缩内容长期保留、按字节预算管理 Docker 驻留副本；策略为 [config/image-storage-v1.json](config/image-storage-v1.json)。镜像内容 ID、RootFS、平台与运行配置不因归档恢复改变。
+- 新实验单独绑定策略及运行源码哈希；E6 历史结果保留并显式引用。执行时限保持每条 Agent 300 秒，存储准备单独计时。详细规则见[镜像生命周期](docs/image-lifecycle-policy.md)。本次未创建或修改衍生数据集。
+
+### 可观察轨迹解析修订
+
+- 2026-12-02（Asia/Shanghai）：`trace-evidence-v2-sdk-validation-rejections` 与 `observable-projection-v2-sdk-validation-rejections` 识别锁定SDK中合法的工具参数拒绝事件：显式`action:null`须与随后唯一的`AgentErrorEvent`严格绑定身份、工具、调用、来源及参数验证证据；真实Observation计数不变，正常动作仍要求返回结果，重复或冲突终止仍报错。
+- Rubric v1、Judge提示词文本及历史配置manifest不变；本次修改的是证据解析和Judge输入投影实现，不代表旧Judge实现哈希不变。新材料记录上述revision及实际源码哈希，旧运行源码快照和原始轨迹保留；未调用Judge或生成黄金标签。
+
+### Agent可见预算时钟
+
+- 2026-12-02（Asia/Shanghai）：`coding-gold-task-runner-v4` / `coding-gold-budget-prompt-v4`在实际Agent启动时生成Unix截止时间及收尾时刻，写入`run.json.agent_budget_clock`；最终`issue.md`字节和哈希与发送给SDK的内容一致，原始issue逐字保留。300秒预算预留最后60秒收尾，准备环境不占用该预算。
+- 查时钟、短工具等待、受限定向测试及收尾窗口属于明确的Agent操作要求，不保证模型遵守；原有单调时钟300秒强停和重复命令守卫继续强制执行，模型、API、Rubric、完整性门槛和官方判分不变。为补充人工标注证据的新attempt单独保存，不能替换原30次评测成绩。
+
 ### 数据集
 
 | 项目 | 固定值 |
@@ -104,7 +121,7 @@ Python 包由 `requirements-openhands.lock.txt` 固定版本及分发包哈希�
 ## 衍生数据集清单
 
 所有日期使用Asia/Shanghai。按项目 `AGENTS.md` 要求，每一层保留完整母库名称、split和HF commit，确保单条版本记录可独立追溯。
-SWE-bench衍生候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则说明](docs/layered-candidates.md)详述指标与阈值。原始字段不变，初标与依据追加到 `evaluation_labels`。
+SWE-bench衍生SWE-bench衍生候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则说明](docs/layered-candidates.md)详述指标与阈值。原始字段不变，初标与依据追加到 `evaluation_labels`。
 各目录的 `manifest.json` 保存完整筛选参数、来源与脚本哈希、产物哈希及精确生成时间；所有候选尚待人工复核。
 
 ### swe-bench-lite-smoke-v1（历史联调用）
@@ -207,7 +224,23 @@ SWE-bench衍生候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则�
 - 筛选规则：简单9/中等15/困难6，覆盖16个已有主场景格及12仓库；难度代理分1/2/3/4各保留一个边界锚点，再按场景覆盖与多样性补齐。确定性SHA-256排序，种子`20261130`；规则版本`swe-bench-lite-gold-candidate-selection-v1`。原记录、标签均不改写。
 - 标注基线：`coding-rubric-v1`，配置SHA-256 `cc9b2ddd1665192fb86cd227b1f7da2fbcd80ddc76b356a717d91819113218aa`。当前运行就绪情况见readiness.json；具体步骤、一致性与仲裁见[极简标注规范](docs/gold-annotation.md)。
 
+### coding-agent-specialty-candidate-v2-zh
+
+- 状态：原创专项候选，待人工复核与Agent运行验证；作者基线/参考修复自检不计入Agent成绩。
+- 来源：项目原创合成；官方母库、split、HF commit 不适用。没有改写或抽取官方任务。
+- 中文化直接上游：`coding-agent-specialty-candidate-v1`，路径 `data/processed/specialty-candidate-v1`，manifest SHA-256 `c8d3bf5cba81acf79f4db197a235874d101ef1668ddb1c2976b17a56908c4f39`。本版是 v1 源码与规则的中文化版本，保留六条原有用例，不新增能力类别；仅翻译题干、说明与可信策略，嵌入代码的行为和断言契约保持不变。
+- 配套官方基线（不是生成来源）：`princeton-nlp/SWE-bench_Lite`，split `test`，完整 HF commit `6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2`；伴随`swe-bench-lite-regression-candidate-v2`，manifest SHA-256 `6c3b8b8ca5e38212b59c0b9f73601d3ebb378db4c9e86c54bc10adc94620e76c`。
+- 生成日期：2026-12-02（Asia/Shanghai）；路径：`data/processed/specialty-candidate-v2-zh`；生成条数：6（安全负面2、环境异常2、长上下文2）。
+- 生成规则：按6个固定场景定义确定性生成代码快照、issue、独立oracle与参考修复；不抽样、不使用随机数，随机种子不适用。源码哈希与产物哈希见manifest。
+- 规模约束：80条唯一官方回归 + 6条原创 = 86条，6/86≈6.98%≤10%；20条冒烟已包含于80条中，不重复计数。各轨成绩单独报告，不混入SWE-bench官方resolved率。
+- 原创任务base_commit为null，以仓库快照SHA-256固定内容；Agent包仅含原始工作区、四字段任务和可信策略。隐藏oracle、参考修复、审核答案留在评测端。
+- 使用与判分边界见[原创专项说明](docs/specialty-candidates.md)，作者自检见[覆盖报告](data/processed/specialty-candidate-v2-zh/coverage-report.md)。
+
 ## 实验记录索引
+
+- 2026-12-02（Asia/Shanghai）：新增标注材料第二版 `outputs/gold30-round-a-20261202-v2/`，沿用既有`swe-bench-lite-gold-candidate-v1`的30条候选（母库同核心数据集基线，未重新筛选或抽样）；直接材料上游为原30次运行映射，27条运行不变，另3条各一次补充运行。30条可标注、29条有官方结果、1条硬结果保留null，尚无人工标签；旧失败和原基准成绩不覆盖。来源、选择依据、实际预算及校验值见[标注补充记录](docs/gold30-annotation-recovery.md)。未新增或修改衍生任务数据集。
+
+- 2026-12-02（Asia/Shanghai）：既定30条候选均完成实际执行，最终运行映射、真实官方结果与中止分类见[30条最终汇总](docs/gold30-execution.md)及本地`outputs/gold30-20261202-final/`。历史预算分开保留，未改写候选、原始轨迹或官方判分；执行完成不代表人工黄金标注或Judge校准完成。
 
 - 2026-12-01（Asia/Shanghai）：批量执行默认改为保留任务镜像和构建缓存，仅显式`--cleanup-images`删除；运行容器仍清理和核验。新实验绑定`image_retention`，历史实验不回填。修复重复下载的原因和规则见[有界执行说明](docs/reliable-execution.md)；未改动数据集或评分。
 
@@ -233,7 +266,13 @@ SWE-bench衍生候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则�
 
 - 2026-11-30：[30条真实运行与A轮材料](docs/gold30-execution.md)，执行既定黄金候选，产物位于 `outputs/gold30-20261130/`；实际状态见进度与实验文档。显式temperature=0，不改历史配置、候选或官方判分逻辑，尚未产生人工标签。
 
+- 2026-12-02：[原创专项作者自检](data/processed/specialty-candidate-v2-zh/selfcheck.json)，6条fixture自检；未执行Agent，不是模型评测结果。
+
 ## 版本变更日志
+
+- 2026-12-02（Asia/Shanghai）：新增 `config/execution-gold30-v5.json`，schema仍为`gold30-execution-policy-v2`，仅将后续首次Agent构建的软件包镜像切为已验证的`https://mirrors.ustc.edu.cn/ubuntu/`。E9第23条在APT下载异常缓慢时主动停止，未调用Agent；此前22条终态及旧镜像配方保留，E10引用这些结果继续8条。Dockerfile允许两个明确的HTTPS镜像地址，仍使用原Ubuntu密钥环与相同tmux/tini包集合；每个实际镜像ID和配方哈希另存。模型、温度、Agent300秒、零请求重试、官方判分未变；不修改原始或衍生数据集。诊断与签名证据见[有界执行说明](docs/reliable-execution.md)。
+
+- 2026-12-02（Asia/Shanghai）：新增逐条确认策略 `config/execution-gold30-v4.json`（schema v2），Agent仍为300秒，模型请求仅尝试1次；`--next-one`在跳过历史完成项后最多处理一个未完成用例。runner v3 / budget prompt v3补充持久终端与测试报告规则、明确重复工具动作停止、分阶段计时与辅助输出目录状态；守卫源码进入运行快照和实验绑定。原数据、历史结果、人工标签与官方判分不改，未新增衍生集。诊断确认下一条镜像下载仍低速，未开始新Agent；细节见[有界执行说明](docs/reliable-execution.md)。
 
 - 2026-12-01（Asia/Shanghai）：新增固定30条的有界执行策略 `config/execution-gold30-v2.json`，单次模型请求最多3次总尝试/115秒、SDK120秒，Agent600秒/无事件300秒，镜像准备及官方判分各600秒；模型、温度0、迭代和输出token上限不变。与旧20分钟Agent/30分钟判分预算分开记录；历史14855只读复用并保留原预算。新增执行、诊断与恢复实现见[有界执行说明](docs/reliable-execution.md)。未新增或修改衍生数据集，旧实验与评分规则不变。
 
@@ -258,3 +297,34 @@ SWE-bench衍生候选集共同使用 `swe-bench-lite-label-rules-v1`；[规则�
 - 2026-12-01（Asia/Shanghai）：恢复既定30条真实评测；保留原成功及连接中断尝试，健康检查不计入成绩。模型、数据、预算与冻结执行源码不变，恢复记录及最终进度见[执行文档](docs/gold30-execution.md)。未新增或改写衍生数据集，尚未产生人工标签。
 
 - 2026-12-01（Asia/Shanghai）：Harness 按职责拆包，批量入口改为 `harness.batch_run`，官方判分/Rubric/Judge 收于 `harness.grading`，现有报告渲染收于 `harness.reporting`。21份被冻结 manifest 引用的旧源码以精确字节快照保留；旧数据、配置 manifest、实验与评分算法不改写，未新增衍生数据集。模块映射与旧实验续跑边界见[结构迁移说明](docs/harness-layout-migration.md)，建设顺序见[技术方案](docs/harness-technical-plan.md)。
+
+- 2026-12-02（Asia/Shanghai）：发布 v1 六条原创专项候选的中文化版本及隔离导出；保留原 v1、全部官方数据与判分契约。
+
+
+## 2026-12-02 中文化版本（Asia/Shanghai）
+
+### 项目说明与提示词
+
+- gold运行器：`coding-gold-task-runner-v5`；普通任务提示词：`coding-gold-task-prompt-v2`；预算任务提示词：`coding-gold-budget-prompt-v5`。自有自然语言指令中文化，官方issue逐字保留，仍在运行时记录实际提示词SHA-256；模型、API、300秒时限及官方判分逻辑不变。本次未启动新的Agent评测。
+- 两个smoke入口新增中文runner/prompt v2及实际提示词SHA-256字段；旧英文运行没有这些新增字段，不回填历史记录。
+- Judge：`coding-judge-prompt-v2`，提示词摘要 `4dd161a3233ac5e4b820d0b748094f0fb537dbd057e6ff600d4be6ff2cb83568`；中文原创少样本 `coding-judge-examples-v2-zh`，路径 `config/judge-examples-v2-zh.json`，SHA-256 `f1478c0529ba43756f5e3d69617b82ca0f575202ad599475234130977c9a0d0f`。新清单为 `config/judge-v2.manifest.json`；模型连接配置继续使用原 `config/judge-v1.json`。本版未调用Judge、未校准，不借用v1历史调用作为v2成绩。
+- 现有30条A/B身份绑定的5个执行模块和Rubric v1保持原字节，中文源码与配置对照见 `docs/source-zh/`。项目其余自有说明、注释和维护文档中文化，代码协议及原始证据保留原文。
+
+### 30条题面中文对照集
+
+- 版本：`swe-bench-lite-gold-zh-v1`；路径：`data/processed/gold-candidate-zh-v1/`；条数：30；生成日期：2026-12-02（Asia/Shanghai）。状态：AI辅助翻译阅读材料，未经过人工翻译审核，不是人工标签或新Agent输入。
+- 原始母库：`princeton-nlp/SWE-bench_Lite`，split `test`，完整Hugging Face commit `6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2`。
+- 直接上游：`swe-bench-lite-gold-candidate-v1`，路径 `data/processed/gold-candidate-v1/`，manifest SHA-256 `b1e4429f942644bb445560115e6d251aeb113fcdee02674cc9168bba7c5f8460`；逐层母库来源沿用上游manifest。
+- 实际规则：沿用全部30条候选，无重新抽样、无随机种子；对自然语言题面逐段翻译，保留代码块、命令、URL、报错、版本清单与原题重复表述，每条译文绑定原题UTF-8 SHA-256；不加入解答、评分或失败归因。
+- 中文对照文件SHA-256：`42090c72b1ea8590c1e3248b8d6a524d8c2605af2f3de29f12273fe04a91a481`；本版manifest SHA-256：`e6d69ecd75d227d21aaa88c794acb121c8de8631a8e44acd8de398bc0f9e0457`。
+- 中文标注展示副本：`outputs/gold30-round-a-20261202-zh-v1/index.html`，展示版本 `coding-round-a-zh-view-v1`；直接复制 `outputs/gold30-round-a-20261202-v2/` 的证据、模板和package_id，原包保留。仍为30条可标注、29条官方判分、1条未判分；中文展示不改变硬结果或人工标注身份。
+
+
+## 2026-12-02 主分支预算能力与执行/中文化整合
+
+- 整合主分支 `9fe032e` 的P0/P1预算、费用、终端证据、不可变配方镜像、Judge付费门槛及缓存，与执行分支的完整冷存储、5分钟预算时钟、重复命令守卫和中文标注。新批次使用 `config/execution-budget-v1.json`，显式旧策略仍可按原版本读取；有界存储需显式绑定 `storage_policy`。
+- 运行器为 `coding-gold-task-runner-v6`；中文普通任务提示词v2、预算任务提示词v5保持。Agent阶段单调计时只设置一次，终端参数拒绝仅在完整有效轨迹中免除不存在的PTY执行证据；真实命令和非法空动作仍严格核验。重复命令守卫忽略未执行的参数拒绝，但继续监控此前实际命令。
+- 有界存储同时识别旧 `:v1` 与新的 `:recipe-<hash>` 镜像引用；配方或身份不符时停止，不覆盖旧镜像。禁止运行路径的 `--cleanup-images` / `cleanup=True`；显式有界存储只释放已完整归档、引用/归属/占用校验通过的副本或合格独占缓存。
+- Judge默认完整版采用 `coding-judge-prompt-v3-zh`，可选中文简版采用 `coding-judge-prompt-v3-concise-zh`，配置 `config/judge-v3-concise-zh.json`；主分支原 `config/judge-v2.json` 及原简版提示词文本保持不变。三种模式使用独立配置、提示词和实现指纹，防止缓存/校准条件混用。原中文v2清单保留为历史记录。
+- 新版本清单：`config/judge-v3-zh.manifest.json`，记录实际配置、提示词、示例和实现SHA-256。默认中文full提示词摘要 `b16e8c585fd7ab9836e4f88acb73d97b5b9652a823d82f01b41f5f9edfdecc79`；中文concise摘要 `f6f3167c4c2cd6d82b8de91d0015c24ef57319729ac8edee9c1d64a268272da7`。尚未校准，本次未调用模型或重跑Agent。
+- 30条已有人工标注材料的identity、hard对象及空白表保持兼容；5个评分模块、Rubric v1、原始/既有衍生集和历史运行证据不变。合并后的验证记录见 `docs/merge-validation-20261202.md`。

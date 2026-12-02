@@ -1,4 +1,4 @@
-"""Checksummed raw successful responses, serialized across processes by request key."""
+"""按请求键跨进程串行处理带校验值的原始成功响应。"""
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
@@ -18,12 +18,12 @@ DEFAULT_DIR = ROOT / '.cache/judge-v2'
 
 
 def directory(path, protected):
-    """Resolve the effective cache once, before any operation writes artifacts."""
+    """在任何操作写入产物前，一次性解析实际缓存位置。"""
     folder = Path(path or DEFAULT_DIR).expanduser().resolve()
     for path in protected:
         source = Path(path).resolve()
         if folder.is_relative_to(source) or source.is_relative_to(folder):
-            raise ValueError('Judge cache overlaps protected inputs or output')
+            raise ValueError('Judge 缓存与受保护输入或输出重叠')
     return folder
 
 
@@ -50,7 +50,7 @@ def verify_origin(origin, response, key):
             or origin.get('cache_key') != key or origin.get('response_sha256') != object_digest(response)
             or not all(isinstance(origin.get(k), str) and origin[k] for k in
                        ('attempt_id', 'timestamp', 'source_run_dir', 'parser_sha256', 'result_dir', 'input_sha256'))):
-        raise ValueError('Invalid Judge live origin receipt')
+        raise ValueError('Judge 实时来源回执无效')
 
 
 def read(path, key):
@@ -58,21 +58,21 @@ def read(path, key):
         return None
     value = strict_json(path.read_bytes())
     if not isinstance(value, dict) or value.pop('checksum', None) != object_digest(value):
-        raise ValueError('Corrupt Judge cache entry')
+        raise ValueError('Judge 缓存条目损坏')
     if value.get('version') != 'judge-cache-v1' or value.get('cache_key') != key:
-        raise ValueError('Different Judge cache condition')
+        raise ValueError('Judge 缓存条件不同')
     response = value['response']
     if (not isinstance(response, dict) or set(response) != {'model', 'content', 'finish_reason', 'usage', 'usage_normalized'}
             or response.get('finish_reason') != 'stop'
             or not all(isinstance(response[k], str) and response[k].strip() for k in ('model', 'content'))):
-        raise ValueError('Invalid Judge cached response')
+        raise ValueError('Judge 缓存响应无效')
     validate_normalized_usage(response['usage_normalized'])
     verify_origin(value['origin'], response, key)
     return value
 
 
 class BatchPublication:
-    """Keep each successful key locked until its final batch result exists."""
+    """在最终批次结果存在之前，持续锁定每个成功请求键。"""
     def __init__(self):
         self.locks = ExitStack()
         self.pending = []
@@ -88,11 +88,11 @@ class BatchPublication:
     def validate(self):
         for folder, manifest, check_sources in self.children:
             if verify_bundle(folder) != manifest:
-                raise ValueError('Staged Judge child manifest changed')
+                raise ValueError('暂存的 Judge 子清单发生变化')
             check_sources()
         for folder, receipt in self.originals:
             if original_candidate(receipt) != folder:
-                raise ValueError('Original Judge candidate source changed')
+                raise ValueError('原始 Judge 候选来源发生变化')
 
     def defer(self, stack, path, key, response, origin):
         self.locks.enter_context(stack.pop_all())
@@ -110,7 +110,7 @@ def publish(path, key, response, origin):
     receipt = strict_json((folder / 'receipt.json').read_bytes())
     if (manifest.get('mode') != 'live' or manifest.get('status') != 'scored_candidate'
             or manifest.get('cache_key') != key or receipt.get('origin') != origin):
-        raise ValueError('Cannot cache an unpublished or different Judge result')
+        raise ValueError('不能缓存尚未发布或不一致的 Judge 结果')
     entry = {'version': 'judge-cache-v1', 'cache_key': key, 'origin': origin, 'response': response}
     entry['checksum'] = object_digest(entry)
     try:
@@ -124,15 +124,15 @@ def publish(path, key, response, origin):
             finally:
                 temp.unlink(missing_ok=True)
     except OSError as exc:
-        # The verified public result is already committed. Report a failed
-        # optional cache write without losing that success or replaying the POST.
+        # 已验证的公开结果已完成提交。可选缓存写入失败时记录告警，
+        # 不丢失成功结果，也不重发 POST。
         logging.getLogger(__name__).warning(
-            'Judge result published at %s; cache entry %s could not be written (%s)',
+            'Judge 结果已发布到 %s；缓存条目 %s 写入失败（%s）',
             folder, key, type(exc).__name__)
 
 
 def original_candidate(receipt):
-    """A batch can keep using a verified, existing original trial in its calibration map."""
+    """批次可在校准映射中继续使用已验证且已存在的原始试验。"""
     origin = receipt.get('origin')
     if not origin or origin.get('purpose') != 'candidate':
         return None

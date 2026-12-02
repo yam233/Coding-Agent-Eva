@@ -36,6 +36,8 @@ class PrepareSpecialtyTests(unittest.TestCase):
             self.assertEqual(manifest['source']['kind'], 'original_synthetic')
             self.assertIsNone(manifest['source']['hf_commit'])
             self.assertIsNone(manifest['source']['upstream_derived_version'])
+            self.assertEqual(manifest['localization_parent']['version'], 'coding-agent-specialty-candidate-v1')
+            self.assertEqual(manifest['localization_parent']['manifest_sha256'], self.api.LOCALIZATION_PARENT_SHA256)
             self.assertEqual(manifest['composition']['unique_total'], 86)
             self.assertEqual(manifest['companion_baseline']['source']['revision'], '6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2')
             self.api.verify_bundle(out)
@@ -50,12 +52,12 @@ class PrepareSpecialtyTests(unittest.TestCase):
             self.assertEqual(sum(r['reference'] is not None for r in results), 5)
             text = version.read_text()
             self.assertIn('OLD RECORD', text)
-            self.assertLess(text.index('### coding-agent-specialty-candidate-v1'), text.index('## 实验记录索引'))
+            self.assertLess(text.index('### coding-agent-specialty-candidate-v2-zh'), text.index('## 实验记录索引'))
             self.assertIn('6/86', text)
             self.assertIn(manifest['created_at'][:10], text)
             with self.assertRaises(FileExistsError):
                 self.api.build(out, version)
-            with self.assertRaisesRegex(ValueError, 'already recorded'):
+            with self.assertRaisesRegex(ValueError, '已有记录'):
                 self.api.build(root / 'another', version)
             self.assertFalse((root / 'another').exists())
 

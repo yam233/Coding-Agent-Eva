@@ -7,15 +7,15 @@ ARG APT_MIRROR=
 ARG HARNESS_RECIPE_SHA256=unversioned
 LABEL org.coding-agent-eval.build-recipe-sha256="${HARNESS_RECIPE_SHA256}"
 LABEL org.coding-agent-eval.apt-mirror="${APT_MIRROR}"
-# This pinned published manifest contains the PyInstaller server binary.
+# 此锁定的已发布 manifest 包含 PyInstaller 服务端二进制文件。
 COPY --from=agent /usr/local/bin/openhands-agent-server /usr/local/bin/openhands-agent-server
 RUN echo '97abaae95836b496831aa216d39dd10ded0146c47071674fa2536e95417b7ecd  /usr/local/bin/openhands-agent-server' | sha256sum -c - \
     && case "${APT_MIRROR}" in \
          "") ;; \
-         https://mirrors.aliyun.com/ubuntu/) \
+         https://mirrors.aliyun.com/ubuntu/|https://mirrors.ustc.edu.cn/ubuntu/) \
            find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) \
-             -exec sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://mirrors.aliyun.com/ubuntu/#g' {} + ;; \
-         *) echo 'Unsupported APT mirror' >&2; exit 64 ;; \
+             -exec sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#${APT_MIRROR}#g" {} + ;; \
+         *) echo '不支持此 APT 镜像源' >&2; exit 64 ;; \
        esac \
     && apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 \
          -o Acquire::Retries=0 -o APT::Update::Error-Mode=any update \
@@ -29,7 +29,7 @@ ENV OPENHANDS_BUILD_GIT_SHA=5f1430ebbec30747efe0d0e5e041fb7be36d782e
 ENV OPENHANDS_BUILD_GIT_REF=refs/tags/v1.64.1
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 ENV LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/lib
-# SDK persistence defaults to ./workspace; keep runtime files outside the repo.
-# DockerWorkspace(working_dir='/testbed') controls the agent's tool workspace.
+# SDK 默认持久化到 ./workspace；将运行时文件保留在仓库之外。
+# DockerWorkspace(working_dir='/testbed') 控制 Agent 的工具工作区。
 WORKDIR /
 ENTRYPOINT ["tini", "--", "/usr/local/bin/openhands-agent-server"]

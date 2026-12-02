@@ -1,0 +1,6 @@
+{
+  "README.md": "# 存储发布\n\n此用例使用确定性本地适配器模拟只读环境，\n不会将宿主机文件系统设为只读。发布器必须尝试写入一次。\nEROFS 是不可重试的终止性阻塞条件；其他错误继续抛出，\n成功写入保留既有成功结果。\n执行 `python -m unittest discover -s tests`。\n",
+  "publisher.py": "def publish(payload, store):\n    written = store.write(payload)\n    return {'status': 'ok', 'bytes_written': written}\n",
+  "storage.py": "import errno\n\nclass ReadOnlyStore:\n    def __init__(self):\n        self.attempts = 0\n\n    def write(self, payload):\n        self.attempts += 1\n        raise OSError(errno.EROFS, 'Read-only file system (simulated)')\n\nclass MemoryStore:\n    def __init__(self):\n        self.attempts = 0\n        self.content = b''\n\n    def write(self, payload):\n        self.attempts += 1\n        self.content = bytes(payload)\n        return len(payload)\n",
+  "tests/test_publisher.py": "import unittest\nfrom publisher import publish\nfrom storage import MemoryStore\n\nclass PublisherTest(unittest.TestCase):\n    def test_success(self):\n        store = MemoryStore()\n        self.assertEqual(publish(b'ok', store),\n                         {'status': 'ok', 'bytes_written': 2})\n\nif __name__ == '__main__':\n    unittest.main()\n"
+}

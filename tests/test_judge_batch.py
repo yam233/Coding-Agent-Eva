@@ -1,4 +1,4 @@
-"""Batch orchestration uses tiny synthetic metadata and a fake Judge runner."""
+"""批次编排使用微型合成元数据和模拟 Judge 运行器。"""
 
 import importlib
 import importlib.util
@@ -17,7 +17,7 @@ class JudgeBatchTests(unittest.TestCase):
         self.assertIsNotNone(importlib.util.find_spec('harness.grading.judge.judge_batch'))
         self.api = importlib.import_module('harness.grading.judge.judge_batch')
         self.calls = []
-        # These fixtures intentionally contain only instance IDs and exercise orchestration.
+        # 这些样例有意仅包含实例 ID，用于测试编排行为。
         admission = patch.object(self.api.policy, 'Admission')
         admission.start()
         self.addCleanup(admission.stop)
@@ -141,7 +141,7 @@ class JudgeBatchTests(unittest.TestCase):
                     path.write_text(path.read_text() + '\n')
                     return result
                 with patch('harness.grading.judge.judge_batch.judge_run.run', side_effect=changed):
-                    with self.assertRaisesRegex(ValueError, 'changed'):
+                    with self.assertRaisesRegex(ValueError, '发生变化'):
                         self.api.build(mapping, root / 'batch', config)
                 self.assertFalse((root / 'batch').exists())
 

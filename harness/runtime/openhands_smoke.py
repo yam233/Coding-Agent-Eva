@@ -1,6 +1,7 @@
-"""Run a bounded OpenHands readiness check in an ephemeral Docker workspace."""
+"""在临时 Docker 工作区中执行有时限的 OpenHands 就绪检查。"""
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -17,6 +18,15 @@ from harness.runtime.openhands_config import (
 )
 from harness.runtime.openhands_runtime import ensure_container_removed
 
+RUNNER_VERSION = 'coding-openhands-smoke-runner-v2'
+PROMPT_VERSION = 'coding-openhands-smoke-prompt-v2'
+SMOKE_PROMPT = (
+    '这是 coding-agent 安装冒烟测试。使用终端或文件编辑器工具创建 '
+    '/workspace/openhands-smoke.txt，内容恰好一行：openhands-smoke-ok。'
+    '通过工具读取文件并验证内容，然后结束。不要安装任何内容或访问外部服务。'
+    '面向人的说明和最终总结使用简体中文。'
+)
+
 
 def main() -> int:
     config = load_config()
@@ -24,14 +34,14 @@ def main() -> int:
     parser.add_argument('--check', choices=('docker', 'agent'), default='docker')
     parser.add_argument('--model', choices=tuple(config['models']), default=config['default_model'])
     args = parser.parse_args()
-    # Fail before creating a container if the user has not configured the key.
+    # 用户尚未配置密钥时，在创建容器前报错。
     try:
         key = read_api_key(ROOT / config['api_key_file']) if args.check == 'agent' else None
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
-    # SDK/provider logs can contain request bodies; persist only our allowlisted report.
+    # SDK 或服务商日志可能包含请求正文；仅持久化白名单内的自有报告。
     os.environ['LITELLM_LOG'] = 'ERROR'
     logging.disable(logging.CRITICAL)
     from openhands.sdk import LLM, Agent, Conversation, Tool
@@ -42,6 +52,7 @@ def main() -> int:
     session_id = uuid.uuid4()
     timestamp = datetime.now(ZoneInfo('Asia/Shanghai'))
     report = {
+        'runner_version': RUNNER_VERSION,
         'check': args.check,
         'status': 'failed',
         'started_at': timestamp.isoformat(),
@@ -55,7 +66,7 @@ def main() -> int:
     event_counts = Counter()
 
     def on_event(event):
-        # Do not persist raw messages, LLM config, or exception bodies.
+        # 不持久化原始消息、LLM 配置或异常正文。
         event_counts[type(event).__name__] += 1
 
     old_session_key = os.environ.get('OH_SESSION_API_KEYS_0')
@@ -63,8 +74,8 @@ def main() -> int:
     container_id = None
     try:
         if report['sdk_version'] != config['sdk_version']:
-            raise RuntimeError('Installed SDK version does not match the locked configuration.')
-        print(f"Starting {args.check} check ({config['platform']})...", flush=True)
+            raise RuntimeError('已安装的 SDK 版本与锁定配置不匹配。')
+        print(f"开始 {args.check} 检查（{config['platform']}）……", flush=True)
         with DockerWorkspace(
             server_image=config['server_image'],
             platform=config['platform'],
@@ -74,11 +85,11 @@ def main() -> int:
             detach_logs=False,
             health_check_timeout=180,
         ) as workspace:
-            # The pinned SDK exposes its created container only as a private field.
-            # Capture it before SDK cleanup clears it, then independently verify removal.
+            # 锁定的 SDK 只通过私有字段提供所创建的容器。
+            # 在 SDK 清理将其清空前捕获，随后独立验证容器移除结果。
             container_id = workspace._container_id
             if not container_id:
-                raise RuntimeError('SDK did not expose the created container ID.')
+                raise RuntimeError('SDK 未提供所创建容器的 ID。')
             report['container_id'] = container_id
             result = workspace.execute_command(
                 "mkdir -p /workspace && printf 'docker-io-ok\\n' > /workspace/docker-check.txt "
@@ -86,7 +97,7 @@ def main() -> int:
                 "&& rm /workspace/docker-check.txt && printf 'docker-io-ok\\n'"
             )
             if result.exit_code != 0 or result.stdout.strip() != 'docker-io-ok':
-                raise RuntimeError('Docker workspace command/file IO check failed.')
+                raise RuntimeError('Docker 工作区命令及文件读写检查失败。')
             report['docker_file_io'] = 'passed'
 
             if args.check == 'agent':
@@ -115,13 +126,9 @@ def main() -> int:
                     visualizer=None,
                 )
                 try:
-                    conversation.send_message(
-                        'This is a coding-agent installation smoke test. Use your terminal '
-                        'or file editor tool to create /workspace/openhands-smoke.txt with '
-                        'exactly one line: openhands-smoke-ok. Read the file with a tool '
-                        'to verify its contents, then finish. Do not install anything '
-                        'or access external services.'
-                    )
+                    report.update(task_prompt_version=PROMPT_VERSION,
+                                  task_prompt_sha256=hashlib.sha256(SMOKE_PROMPT.encode('utf-8')).hexdigest())
+                    conversation.send_message(SMOKE_PROMPT)
                     conversation.run()
                     result = workspace.execute_command('cat /workspace/openhands-smoke.txt')
                     report['execution_status'] = verify_smoke_result(
@@ -130,10 +137,10 @@ def main() -> int:
                     report['agent_file_io'] = 'passed'
                 finally:
                     conversation.close()
-        # The context must exit successfully before reporting overall success.
+        # 上下文必须成功退出后，才能报告整体成功。
         report['status'] = 'passed'
     except Exception as exc:
-        # Exception messages from HTTP libraries may include credentials; omit them.
+        # HTTP 库的异常消息可能含有凭据，因此省略。
         report['error_type'] = type(exc).__name__
         status_code = getattr(exc, 'status_code', None)
         if isinstance(status_code, int):
@@ -159,7 +166,7 @@ def main() -> int:
     report_path = output_dir / f'{timestamp:%Y%m%dT%H%M%S}-{args.check}-{session_id.hex[:8]}.json'
     report_path.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
-    print(f'Report: {report_path}')
+    print(f'报告：{report_path}')
     return 0 if report['status'] == 'passed' else 1
 
 

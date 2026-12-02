@@ -26,7 +26,7 @@ def write_lines(path, rows):
 
 
 def test_run(root, row):
-    """Tiny synthetic execution record for workflow tests, never an actual Agent run."""
+    """用于工作流测试的微型合成执行记录，不是真实 Agent 运行。"""
     path = root / row['instance_id']
     path.mkdir(parents=True)
     events = [
@@ -103,7 +103,7 @@ class GoldWorkflowTests(unittest.TestCase):
             mapping = {row['instance_id']: None for row in self.rows}
             run_map = root / 'map.json'
             write_json(run_map, mapping)
-            with self.assertRaisesRegex(ValueError, 'No ready'):
+            with self.assertRaisesRegex(ValueError, '没有就绪'):
                 self.api.prepare(run_map, root / 'none')
             self.assertFalse((root / 'none').exists())
             run = test_run(root / 'runs', self.rows[0])
@@ -132,7 +132,7 @@ class GoldWorkflowTests(unittest.TestCase):
             self.assertTrue(all(d['unweighted_kappa']['value'] is None for d in report['dimensions'].values()))
             version = root / 'VERSION.md'
             version.write_text(VERSION_TEXT)
-            with self.assertRaisesRegex(ValueError, 'not ready'):
+            with self.assertRaisesRegex(ValueError, '尚未就绪'):
                 self.api.finalize(root / 'comparison', root / 'comparison/adjudication-template.json',
                                   root / 'gold', version_path=version)
             self.assertFalse((root / 'gold').exists())
@@ -146,7 +146,7 @@ class GoldWorkflowTests(unittest.TestCase):
             pa, pb = root / 'a.jsonl', root / 'b.jsonl'
             a[0]['review']['reviewed_at'] = '2099-01-01T00:00:00+00:00'
             write_lines(pa, a); write_lines(pb, b)
-            with self.assertRaisesRegex(ValueError, 'future'):
+            with self.assertRaisesRegex(ValueError, '未来'):
                 self.api.compare(pa, pb, 'dual_human', root / 'future')
             a[0]['review']['reviewed_at'] = '2026-11-01T10:00:00+08:00'
             a[0]['review']['identity']['events_sha256'] = '0' * 64
@@ -165,7 +165,7 @@ class GoldWorkflowTests(unittest.TestCase):
             self.api.compare(a, b, 'dual_human', root / 'comparison')
             a.write_text('\n')
             version = root / 'VERSION.md'; version.write_text(VERSION_TEXT)
-            with self.assertRaisesRegex(ValueError, 'Source'):
+            with self.assertRaisesRegex(ValueError, '源文件'):
                 self.api.finalize(root / 'comparison', root / 'comparison/adjudication-template.json',
                                   root / 'gold', version_path=version)
             self.assertFalse((root / 'gold').exists())
@@ -184,7 +184,7 @@ class GoldWorkflowTests(unittest.TestCase):
             pa, pb = root / 'a.jsonl', root / 'b.jsonl'
             write_lines(pa, fill_reviews(json_lines(root / 'prepared/round-a.jsonl'), 'A'))
             write_lines(pb, fill_reviews(json_lines(root / 'prepared/round-b.jsonl'), 'B'))
-            with self.assertRaisesRegex(ValueError, 'predates'):
+            with self.assertRaisesRegex(ValueError, '早于'):
                 self.api.compare(pa, pb, 'self_repeat', root / 'backdated')
             self.assertFalse((root / 'backdated').exists())
 
@@ -226,7 +226,7 @@ class GoldWorkflowTests(unittest.TestCase):
             historical = Path(a[0]['run_dir']) / 'repro/VERSION.md'
             historical.parent.mkdir()
             historical.write_text(VERSION_TEXT)
-            with self.assertRaisesRegex(ValueError, 'VERSION.*source'):
+            with self.assertRaisesRegex(ValueError, 'VERSION.*源'):
                 self.api.finalize(root / 'comparison', root / 'comparison/adjudication-template.json',
                                   root / 'gold', version_path=historical)
             self.assertEqual(historical.read_text(), VERSION_TEXT)

@@ -1,4 +1,4 @@
-"""Frozen baseline and source-bound concise Judge response tests."""
+"""冻结基线与绑定来源的简洁 Judge 响应测试。"""
 from copy import deepcopy
 import hashlib
 import json
@@ -27,10 +27,14 @@ class ConciseJudgeTests(unittest.TestCase):
         manifest = judge_run.prepare(self.run_dir, out, config)
         return manifest, json.loads((out / 'request.json').read_text())
 
-    def test_frozen_v1_wire_and_full_rubric_in_shorter_candidate(self):
+    def test_versioned_chinese_full_prompt_and_frozen_v2_concise_contract(self):
         v1, old = self.prepare('baseline', judge_run.CONFIG_PATH)
-        self.assertEqual(v1['wire_sha256'], 'ff5f44194d47aa690492742b1ff9013a48f164d12578f9a0b8246eb2c7077407')
-        self.assertEqual(v1['prompt_sha256'], '7e528593e6683d9e0facde43d6407554834e923e7306345a107273c0db6da739')
+        self.assertEqual(v1['wire_sha256'], 'cf18faed4ef8a12f075777c8134ab35e70c42c875532a94beeb0d713c792ad9c')
+        self.assertEqual(v1['prompt_sha256'], 'b16e8c585fd7ab9836e4f88acb73d97b5b9652a823d82f01b41f5f9edfdecc79')
+        self.assertEqual(v1['prompt_version'], 'coding-judge-prompt-v3-zh')
+        self.assertEqual(v1['judge_version'], 'coding-judge-v3-zh')
+        historical = json.loads(judge_run.CONFIG_PATH.with_name('judge-v1.manifest.json').read_text())
+        self.assertEqual(historical['prompt']['sha256'], '7e528593e6683d9e0facde43d6407554834e923e7306345a107273c0db6da739')
         self.assertEqual(v1['judge_config_sha256'], 'b2e876189f099940e7e2485ac1e668504fe41dcbfb15b531ac59e6a4041f0369')
         self.assertTrue(self.config.is_file(), 'opt-in candidate config missing')
         v2, new = self.prepare('candidate', self.config)
@@ -42,6 +46,25 @@ class ConciseJudgeTests(unittest.TestCase):
         self.assertEqual(new['example_ids'], [])
         self.assertNotEqual(v1['cache_key'], v2['cache_key'])
         self.assertNotEqual(v1['condition']['projection_version'], v2['condition']['projection_version'])
+
+    def test_chinese_concise_prompt_has_an_independent_version_and_cache_identity(self):
+        from harness.grading.judge.judge_version import PROMPT_V2, PROMPT_V3_ZH
+        original, old_request = self.prepare('old-concise', self.config)
+        config = json.loads(self.config.read_text())
+        config['prompt_version'] = 'coding-judge-prompt-v3-concise-zh'
+        path = self.root / 'chinese-concise.json'
+        write_json(path, config)
+        translated, new_request = self.prepare('chinese-concise', path)
+        self.assertEqual(original['prompt_version'], 'coding-judge-prompt-v2')
+        self.assertEqual(translated['prompt_version'], 'coding-judge-prompt-v3-concise-zh')
+        self.assertEqual(translated['judge_version'], 'coding-judge-v3-concise-zh')
+        self.assertEqual(old_request['messages'][0]['content'].split('\nRubric:\n')[0], PROMPT_V2)
+        self.assertEqual(new_request['messages'][0]['content'].split('\nRubric:\n')[0], PROMPT_V3_ZH)
+        self.assertIn('简体中文', PROMPT_V3_ZH)
+        self.assertNotEqual(original['prompt_sha256'], translated['prompt_sha256'])
+        self.assertNotEqual(original['cache_key'], translated['cache_key'])
+        self.assertEqual(old_request['example_ids'], new_request['example_ids'])
+        self.assertEqual(old_request['projection'], new_request['projection'])
 
     def replay(self, name, answer, finish='stop'):
         source = self.root / (name + '.json')
@@ -109,7 +132,7 @@ class ConciseJudgeTests(unittest.TestCase):
                 bad['projection']['events'][1]['observation']['content'][0]['text'] += '!'
             else:
                 bad['projection']['observation_omissions'][0]['omitted_utf8_range'][0] -= 1
-            with self.assertRaisesRegex(ValueError, 'original evidence'):
+            with self.assertRaisesRegex(ValueError, '原始证据'):
                 JudgeVersion(judge_client.load_config(self.config)).parse(json.dumps(incomplete), request=bad,
                     events=events, terminal=None, identity=m['identity'], hard=evidence['sources']['hard'],
                     trace=evidence['trace'], rubric=load_rubric(), sources=evidence['sources'],

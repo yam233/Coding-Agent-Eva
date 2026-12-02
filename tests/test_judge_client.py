@@ -1,4 +1,4 @@
-"""HTTP boundary tests use synthetic responses and never contact a provider."""
+"""HTTP 边界测试使用合成响应，不访问服务商。"""
 
 import importlib
 import io

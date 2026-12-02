@@ -1,0 +1,54 @@
+{
+  "judge_version": "coding-judge-v2-zh",
+  "status": "implemented_uncalibrated",
+  "created_at": "2026-12-02T21:21:34.171588+08:00",
+  "timezone": "Asia/Shanghai",
+  "parent": {
+    "path": "config/judge-v1.manifest.json",
+    "sha256": "d278066901b03b26af1ecf67c79b7733f456bcde74fb274aa6f4b355686eb32b"
+  },
+  "config": {
+    "path": "config/judge-v1.json",
+    "sha256": "b2e876189f099940e7e2485ac1e668504fe41dcbfb15b531ac59e6a4041f0369"
+  },
+  "prompt": {
+    "version": "coding-judge-prompt-v2",
+    "sha256": "4dd161a3233ac5e4b820d0b748094f0fb537dbd057e6ff600d4be6ff2cb83568",
+    "examples_path": "config/judge-examples-v2-zh.json",
+    "examples_sha256": "f1478c0529ba43756f5e3d69617b82ca0f575202ad599475234130977c9a0d0f",
+    "examples_count": 3,
+    "examples_origin": "original_synthetic_not_human_gold",
+    "example_instance_ids": []
+  },
+  "rubric": {
+    "version": "coding-rubric-v1",
+    "path": "config/coding-rubric-v1.json",
+    "sha256": "cc9b2ddd1665192fb86cd227b1f7da2fbcd80ddc76b356a717d91819113218aa"
+  },
+  "changes": [
+    "明确要求自然语言评分理由、证据说明和总结使用简体中文",
+    "原创少样本自然语言中文化，保留命令、字段、档位和协议契约",
+    "自有注释、帮助和诊断消息中文化；官方硬判分与冻结评分身份不变"
+  ],
+  "implementation_sha256": {
+    "harness/grading/judge/judge_metrics.py": "5ef235a22ec7eb8e70c8f2a35e891f1ed435679506b6ad90b7d1cfa8732295e4",
+    "harness/grading/judge/__init__.py": "abd928517100a5c231b67b08ec66cfb8912a3cb1190f8917ee1a1c1d48f65d73",
+    "harness/grading/judge/judge_client.py": "bafc01f62a392a7ab686b96a0f658dcd4f48ceedfdf339f6e6171f58f65419f5",
+    "harness/grading/judge/judge_run.py": "c5a7e431422daea3c7d43d54d56bdf3ee10193328f3cb77c0a077dc5d4ec7fc1",
+    "harness/grading/judge/calibrate_judge.py": "7f6006685b6409eb12a1ec26ca543f0f58e6b0e64cb820dbd89ca0c322ded565",
+    "harness/grading/judge/judge_batch.py": "e6530abe38abb8aa7facd851e4afa0901d859f716c551496cfc16edd44b6ca06",
+    "harness/grading/judge/judge_prompt.py": "cf1edb2c5a8d3638761f4f2857ff2da2d5a48704dc47dc9b0ea423e8665b56b1"
+  },
+  "calibration": {
+    "completed": false,
+    "gold_labels_available": 0,
+    "exact_agreement_threshold": 0.85,
+    "alpha": "ordinal_krippendorff",
+    "full_replacement_approved": false
+  },
+  "validation": {
+    "real_judge_requests": 0,
+    "new_agent_runs": 0,
+    "note": "本版仅离线验证，测试结果见中文化验证报告；不沿用v1真实模型调用作为v2验证"
+  }
+}

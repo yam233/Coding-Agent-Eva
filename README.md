@@ -1,4 +1,12 @@
-# Coding Agent Evaluation Harness
+# Coding Agent 评测框架
+
+## 项目语言规范
+
+本项目默认使用简体中文。项目自有的注释、文档、提示词、用例说明、报告和页面文案使用中文；代码标识符、协议字段及标准专业术语保留必要的英文形式。所有开发 Agent 须遵守根目录 [AGENTS.md](AGENTS.md) 中的核心指令。
+
+官方题目、代码和真实执行轨迹保留原文以便复核；中文对照单独提供并注明来源。已冻结的评测提示词和历史材料按原版本保留，后续修订另建可追溯版本。
+
+存量翻译入口：[30条用例中文标注页面](outputs/gold30-round-a-20261202-zh-v1/index.html)、[中文化说明](docs/chinese-localization.md)、[冻结评分源码中文对照](docs/source-zh/README.md)。已在旧页填写时，请先导出草稿备份，再在中文页恢复。
 
 ## 过程与结果评分
 
@@ -12,7 +20,7 @@
 
 ## 小批量黄金标注准备
 
-[30条标注候选](data/processed/gold-candidate-v1/coverage-report.md)从80条回归中筛选，难度9/15/6，覆盖16个已有场景组合和12仓库；已开始生成匹配的真实运行轨迹与官方判分，当前暂停等待运行稳定性修复，见[30条执行记录](docs/gold30-execution.md)；尚无人工标注标签，高低分均衡尚未验证。
+[30条标注候选](data/processed/gold-candidate-v1/coverage-report.md)从80条回归中筛选，难度9/15/6，覆盖16个已有场景组合和12仓库。30条A轮材料已就绪，其中29条有官方结果、1条保留完整超时轨迹且未判分；运行及补充记录见[30条执行记录](docs/gold30-execution.md)。尚无已导入的人工标注标签，高低分均衡尚未验证。
 
 [极简标注规范](docs/gold-annotation.md)规定独立双人或间隔至少7天的自复核、逐维Cohen’s Kappa、差值≥2的强制仲裁及证据门槛。`harness.gold.gold_workflow`负责真实运行绑定、原始一致性、仲裁和通过验收后的导出；不会把AI预标、空表或仲裁后的统一分数冒称人工黄金一致性。已有Rubric v1保持冻结，实际分歧生成修订提案。
 
@@ -54,11 +62,13 @@ tests/                                # 离线自动化测试
 
 有界重试、失败诊断和异常停批的新实现见[有界执行说明](docs/reliable-execution.md)。真实批量稳定性仍需运行验证，不能用离线测试代替。
 
-批量执行保留任务镜像和构建缓存，运行结束清理并核验容器。旧参数 `--cleanup-images` 与 API 的 `cleanup=True` 在运行前报错；`--keep-images` 保留为兼容参数。新 Agent 镜像按构建配方与实际镜像 ID 校验，规则见[镜像生命周期说明](docs/image-lifecycle-policy.md)。磁盘低于现有12 GiB阈值时停批检查，不自动清缓存；显式 GC 不在本次实现范围。
+批量执行保留任务镜像和构建缓存，运行结束清理并核验容器。旧参数 `--cleanup-images` 与 API 的 `cleanup=True` 在运行前报错；`--keep-images` 保留为兼容参数。新 Agent 镜像按构建配方与实际镜像 ID 校验，规则见[镜像生命周期说明](docs/image-lifecycle-policy.md)。未启用有界存储策略时，磁盘低于12 GiB阈值即停批检查；显式启用 `image-storage-v2` 时，容量准入可以在完整冷归档及所有权核验后释放闲置Docker副本和合格独占构建缓存，完整恢复来源始终保留。
 
-新批次默认采用 [execution-budget-v1](config/execution-budget-v1.json)：Agent 300秒、60轮、单次输出4096 tokens、每 run 累计100万 tokens（含缓存输入）。每次请求及重试先预留预算；用量不明时保留预留额。终端模型视图最多4096个 UTF-8字节，原始 PTY 按上限保存并记录缺口。旧实验绑定原策略与源码哈希，应建立新实验版本使用新策略，不能直接改写后续跑。30条A轮材料尚未全部就绪。
+新批次默认采用 [execution-budget-v1](config/execution-budget-v1.json)：Agent 300秒、60轮、单次输出4096 tokens、每 run 累计100万 tokens（含缓存输入）。每次请求及重试先预留预算；用量不明时保留预留额。终端模型视图最多4096个 UTF-8字节，原始 PTY 按上限保存并记录缺口。旧实验绑定原策略与源码哈希，应建立新实验版本使用新策略，不能直接改写后续跑。30条A轮材料已就绪，当前中文展示版沿用原标注身份。
 
 P0/P1 的测试结果、无模型 Docker 探针、历史轨迹离线对照及尚未实测的范围见[验证记录](docs/resource-budget-validation.md)。
+
+此前结构迁移调整了源码组织和报告渲染位置；旧实验绑定原源码哈希，不能直接用新布局续写。此后30条A轮材料已补齐；当前中文展示版保留其原标注身份，详见[中文化说明](docs/chinese-localization.md)。
 
 使用 `.venv/bin/python -m harness.cost_report --experiment <批次目录>` 查看成本 JSON；可追加多个 `--run <运行目录>` 和 `--judge <评分目录>`。Agent 与 Judge 分开统计，相同实验条件下的失败及重试均计入成本；Cost-of-Pass 以官方通过的不同实例数为分母。缺少实际费用或通过数为0时结果为 `null`，缓存/历史复用不算新付费运行。 使用 `--judge-attempts <缓存目录>/attempts` 可纳入未发布或中断的 Judge 费用记录，并与 `--judge` 按请求 ID 去重。默认路径为 `.cache/judge-v2/attempts`；它是费用证据，应与结果一起保留。共享目录包含其全部历史请求，按实验统计时应使用对应的缓存/日志范围。
 

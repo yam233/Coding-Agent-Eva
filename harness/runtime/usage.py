@@ -1,4 +1,4 @@
-"""Client-side admission and allowlisted OpenAI/OpenCode response accounting."""
+"""提供客户端准入控制和白名单内 OpenAI/OpenCode 响应记账。"""
 
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -12,7 +12,7 @@ import time
 
 
 class BudgetExhausted(RuntimeError):
-    """No further upstream attempts are admitted for this run."""
+    """本次运行不再允许任何上游尝试。"""
 
 
 def fingerprint(value):
@@ -34,8 +34,8 @@ def _object(value):
     return value if isinstance(value, dict) else {}
 
 
-# Only named numeric fields leave the response parser. OpenCode's billed input
-# excludes cache while OpenAI prompt_tokens already includes it.
+# 响应解析器只输出指定数字字段。OpenCode 的计费输入
+# 不含缓存，而 OpenAI 的 prompt_tokens 已包含缓存。
 BILLED = ('input', 'output', 'reasoning', 'cache_read', 'cache_write_5m', 'cache_write_1h')
 METRICS = ('input_tokens', 'output_tokens', 'total_tokens', 'cache_read_tokens',
            'cache_write_tokens', 'reasoning_tokens', 'observed_cost_usd', 'estimated_cost_usd',
@@ -43,8 +43,8 @@ METRICS = ('input_tokens', 'output_tokens', 'total_tokens', 'cache_read_tokens',
 
 
 def _token_floors(billed, prompt, completion, cached, reasoning):
-    # OpenCode's noncached input and cache buckets are disjoint. Missing
-    # buckets contribute nothing to *this lower bound*, never to a settled total.
+    # OpenCode 的非缓存输入与缓存分桶互不重叠。缺失
+    # 分桶仅在此下界中按零处理，绝不据此结算总额。
     cache_reads = max(cached or 0, billed['cache_read'] or 0)
     input_floor = sum(billed[k] or 0 for k in ('input', 'cache_write_5m', 'cache_write_1h')) + cache_reads
     output_floor = max(completion or 0, billed['output'] or 0, reasoning or 0, billed['reasoning'] or 0)
@@ -103,21 +103,21 @@ def normalize_usage(response_usage):
 
 
 def strict_json(body):
-    """Read UTF-8 JSON without discarding duplicate members or accepting NaN."""
+    """读取 UTF-8 JSON，不忽略重复字段，也不接受 NaN。"""
     def unique_keys(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
-            raise ValueError('Duplicate JSON member')
+            raise ValueError('JSON 字段重复')
         return result
 
     def nonfinite(_):
-        raise ValueError('Nonfinite JSON number')
+        raise ValueError('JSON 数字不是有限值')
 
     return json.loads(body.decode('utf-8'), object_pairs_hook=unique_keys, parse_constant=nonfinite)
 
 
 def estimate_request(body, output_limit):
-    """Conservative text-only UTF-8 byte estimate, including serialized tools and framing."""
+    """按纯文本 UTF-8 字节保守估算，包含序列化工具和封装开销。"""
     payload = strict_json(body)
     fields = {'model', 'temperature', 'stream', 'messages', 'tools', 'tool_choice',
               'parallel_tool_calls', 'max_tokens', 'max_completion_tokens', 'n', 'top_p',
@@ -126,31 +126,31 @@ def estimate_request(body, output_limit):
     if 'prompt_cache_key' in payload:
         key = payload['prompt_cache_key']
         if not isinstance(key, str) or not 0 < len(key.encode()) <= 256:
-            raise ValueError('Invalid bounded prompt cache key')
+            raise ValueError('有界提示词缓存键无效')
     if set(payload) - fields or type(payload.get('n', 1)) is not int or payload.get('n', 1) != 1:
-        raise ValueError('Unsupported bounded request parameters')
+        raise ValueError('不支持此有界请求参数')
     caps = [payload[k] for k in ('max_tokens', 'max_completion_tokens') if k in payload]
     if len(caps) != 1 or type(caps[0]) is not int or not 0 < caps[0] <= output_limit:
-        raise ValueError('A bounded request needs one explicit output cap')
+        raise ValueError('有界请求需要一个明确的输出上限')
     messages = payload.get('messages')
     tools = payload.get('tools', [])
     if not isinstance(messages, list) or not messages or not isinstance(tools, list):
-        raise ValueError('Unsupported messages or tools')
+        raise ValueError('不支持此消息或工具')
     for msg in messages:
         if not isinstance(msg, dict) or set(msg) - {'role','name','content','tool_calls','tool_call_id',
                                                     'reasoning_content','function_call'}:
-            raise ValueError('Unsupported message representation')
+            raise ValueError('不支持此消息表示形式')
         content = msg.get('content')
         if isinstance(content, list):
             if any(not isinstance(part, dict) or part.get('type') != 'text'
                    or not isinstance(part.get('text'), str) for part in content):
-                raise ValueError('Only text content can be bounded')
+                raise ValueError('仅支持对文本内容实施边界控制')
         elif content is not None and not isinstance(content, str):
-            raise ValueError('Only text content can be bounded')
+            raise ValueError('仅支持对文本内容实施边界控制')
     if any(not isinstance(tool, dict) or tool.get('type') != 'function' for tool in tools):
-        raise ValueError('Only local function tools can be bounded')
-    # A byte per token over the full wire JSON, plus provider chat/tool framing.
-    # The bound is client-side. Provider overrun latches the ledger closed.
+        raise ValueError('只有本地函数工具可实施边界控制')
+    # 对完整线上 JSON 按每字节一个 token 估算，并计入服务商聊天及工具封装。
+    # 上限在客户端实施；服务商超额会使账本保持关闭。
     return len(body) + 256 + 64 * (len(messages) + len(tools)), caps[0]
 
 
@@ -164,7 +164,7 @@ def validate_budget(config, model=None):
             or config['version'] != 'agent-budget-v1' or config['estimator'] != 'utf8-framed-v1'
             or _count(config['max_total_tokens']) is None or not 0 < config['max_total_tokens'] <= 1_000_000
             or _count(config['max_output_tokens']) is None or not 0 < config['max_output_tokens'] <= 4096):
-        raise ValueError('Invalid versioned resource budget')
+        raise ValueError('版本化资源预算无效')
     caps = [k for k in MONEY if 'max_' + k + '_usd' in config]
     if caps or 'rate_card' in config:
         card = config.get('rate_card')
@@ -174,25 +174,25 @@ def validate_budget(config, model=None):
                 or model is not None and card['model'] != model
                 or any(_amount(card[k]) is None for k in names)
                 or any(_amount(config['max_' + k + '_usd']) is None for k in caps)):
-            raise ValueError('Monetary caps require a matching versioned upper-bound rate card')
+            raise ValueError('金额上限需要匹配的版本化费率上限表')
 
 
 def validate_normalized_usage(value):
     if not isinstance(value, dict):
-        raise ValueError('Invalid normalized usage object')
+        raise ValueError('标准化用量对象无效')
     for key in (*METRICS, 'reported_total_tokens'):
         number = value.get(key)
         validate = _amount if key.endswith('_usd') else _count
         if number is not None and validate(number) is None:
-            raise ValueError('Invalid normalized usage metric: ' + key)
+            raise ValueError('标准化用量指标无效：' + key)
     billed = value.get('billed_tokens', {})
     if (not isinstance(billed, dict)
             or any(n is not None and _count(n) is None for n in billed.values())):
-        raise ValueError('Invalid normalized billed token counts')
+        raise ValueError('标准化计费 token 数量无效')
 
 
 def aggregate_usage(usages):
-    """Totals are complete or null; observed subtotals and coverage stay inspectable."""
+    """总数要么完整、要么为 null；已观察小计与覆盖率保持可检查。"""
     totals, known, coverage = {}, {}, {}
     for key in METRICS:
         values = [us[key] for us in usages if us.get(key) is not None]
@@ -203,7 +203,7 @@ def aggregate_usage(usages):
 
 
 def settle_token_reservation(normalized, input_bound, output_cap):
-    """Charge missing usage conservatively and latch on any supplied overrun evidence."""
+    """对缺失用量保守计费；发现任何超额证据后保持停止状态。"""
     reserved = input_bound + output_cap
     total = normalized['total_tokens']
     input_floor, output_floor = _token_floors(normalized['billed_tokens'], normalized['input_tokens'],
@@ -216,10 +216,10 @@ def settle_token_reservation(normalized, input_bound, output_cap):
 
 def _journal_event(record, reserved, settled):
     if not isinstance(record, dict) or not isinstance(record.get('attempt_id'), str) or not record['attempt_id']:
-        raise ValueError('Invalid journal attempt ID')
+        raise ValueError('流水尝试 ID 无效')
     timestamp = record.get('timestamp')
     if not isinstance(timestamp, str) or datetime.fromisoformat(timestamp).tzinfo is None:
-        raise ValueError('Invalid journal timestamp')
+        raise ValueError('流水时间戳无效')
     attempt = record['attempt_id']
     if record.get('event') == 'reserved':
         inputs, outputs = record.get('input_upper_bound'), record.get('output_cap')
@@ -227,34 +227,34 @@ def _journal_event(record, reserved, settled):
         if (attempt in reserved or not _count(inputs) or not _count(outputs) or outputs > 4096
                 or type(record.get('retry')) is not bool or not isinstance(money, dict)
                 or money.keys() - MONEY.keys() or any(_amount(n) is None for n in money.values())):
-            raise ValueError('Invalid journal reservation')
+            raise ValueError('流水预留记录无效')
         reserved[attempt] = (inputs, outputs, record['retry'])
         return
     if record.get('event') != 'settled' or attempt not in reserved or attempt in settled:
-        raise ValueError('Settlement requires a unique matching reservation')
+        raise ValueError('结算需要唯一匹配的预留记录')
     status = record.get('http_status')
     if (_amount(record.get('elapsed_seconds')) is None or 'http_status' not in record
             or status is not None and (type(status) is not int or not 100 <= status <= 599)):
-        raise ValueError('Invalid journal settlement metadata')
+        raise ValueError('流水结算元数据无效')
     usage = record.get('usage')
     validate_normalized_usage(usage)
     if (usage.keys() != normalize_usage(None).keys() or usage['billed_tokens'].keys() != set(BILLED)
             or usage['billing_source'] not in (None, 'free', 'balance', 'go', 'go-plus', 'byok')):
-        raise ValueError('Invalid journal usage schema')
+        raise ValueError('流水用量结构无效')
     total = usage['total_tokens']
     if total is not None and (usage['input_tokens'] is None or usage['output_tokens'] is None
             or total != usage['input_tokens'] + usage['output_tokens']
             or usage['reported_total_tokens'] not in (None, total)):
-        raise ValueError('Invalid journal token total')
+        raise ValueError('流水 token 总数无效')
     inputs, outputs, _ = reserved[attempt]
     accounted, _ = settle_token_reservation(usage, inputs, outputs)
     if _count(record.get('accounted_tokens')) != accounted:
-        raise ValueError('Invalid journal token settlement')
+        raise ValueError('流水 token 结算无效')
     settled[attempt] = usage
 
 
 def interrupted_usage(folder):
-    """Recover only an intact prefix. An unpublished ledger has no completeness seal."""
+    """仅恢复完整前缀；未发布账本不具备完整性封印。"""
     path = Path(folder) / 'usage-attempts.jsonl'
     reserved, settled = {}, {}
     journal = {'path': str(path), 'status': 'unfinalized', 'valid_records': 0}
@@ -286,7 +286,7 @@ class BudgetLedger:
     def __init__(self, config, model=None, output=None):
         validate_budget(config, model)
         if 'rate_card' in config and not model:
-            raise ValueError('Budget ledger requires the actual model for a monetary cap')
+            raise ValueError('预算账本的金额上限需要实际模型标识')
         self.config = deepcopy(config)
         self._lock = threading.Lock()
         self._attempts = {}
@@ -311,7 +311,7 @@ class BudgetLedger:
                 self._deny(self.exhausted_reason)
             if (attempt_id in self._attempts or _count(input_upper_bound) is None or not input_upper_bound
                     or _count(output_cap) is None or not 0 < output_cap <= self.config['max_output_tokens']):
-                raise ValueError('Invalid attempt reservation')
+                raise ValueError('尝试预留记录无效')
             total = input_upper_bound + output_cap
             if self._accounted_tokens + total > self.config['max_total_tokens']:
                 self._deny('total_tokens')
@@ -335,7 +335,7 @@ class BudgetLedger:
         with self._lock:
             entry = self._attempts[attempt_id]
             if entry['settled']:
-                raise ValueError('Attempt already settled')
+                raise ValueError('此尝试已结算')
             reserved = entry['input'] + entry['output']
             actual, overrun = settle_token_reservation(normalized, entry['input'], entry['output'])
             if overrun:

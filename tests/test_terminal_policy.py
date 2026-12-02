@@ -13,7 +13,7 @@ HOOKS = ROOT / 'docker/swebench-agent/hooks'
 
 
 def setUpModule():
-    # Recipe hashing covers all context files. Never emit test bytecode into it.
+    # 配方哈希覆盖所有上下文文件；不得向其中写入测试字节码。
     previous = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(HOOKS))

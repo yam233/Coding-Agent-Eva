@@ -1,4 +1,4 @@
-"""Prepare immutable annotation candidates, without inventing trajectories or labels."""
+"""准备不可变的标注候选集，不编造轨迹或标签。"""
 
 import argparse
 from datetime import datetime
@@ -42,14 +42,14 @@ def lines(path, rows):
 
 def read_parent():
     if digest(PARENT / 'manifest.json') != PARENT_SHA:
-        raise ValueError('Regression parent differs from pinned v2')
+        raise ValueError('回归上游与固定的 v2 不一致')
     manifest = json.loads((PARENT / 'manifest.json').read_text())
     for name, expected in manifest['files_sha256'].items():
         if digest(PARENT / name) != expected:
-            raise ValueError(f'Parent checksum mismatch: {name}')
+            raise ValueError(f'上游校验值不匹配：{name}')
     rows = [json.loads(s) for s in (PARENT / 'evaluation.jsonl').read_text().splitlines()]
     if len(rows) != 80 or len({r['instance_id'] for r in rows}) != 80:
-        raise ValueError('Expected 80 unique regression rows')
+        raise ValueError('必须包含 80 条互不重复的回归记录')
     return rows, manifest
 
 
@@ -57,14 +57,14 @@ def read_candidates(path=OUTPUT):
     path = Path(path).resolve()
     manifest = verify_bundle(path)
     if manifest.get('derived_version') != VERSION or manifest.get('num_rows') != 30:
-        raise ValueError('Expected versioned 30-case annotation candidates')
+        raise ValueError('必须提供已版本化的 30 条标注候选用例')
     if manifest.get('parent', {}).get('manifest_sha256') != PARENT_SHA:
-        raise ValueError('Wrong candidate parent')
+        raise ValueError('候选集上游错误')
     rows = [json.loads(s) for s in (path / 'evaluation.jsonl').read_text().splitlines()]
     upstream = {r['instance_id']: r for r in read_parent()[0]}
     if (len(rows) != 30 or len({r['instance_id'] for r in rows}) != 30
             or any(r != upstream.get(r['instance_id']) for r in rows)):
-        raise ValueError('Candidate records differ from immutable parent')
+        raise ValueError('候选记录与不可变上游不一致')
     return rows, manifest
 
 
@@ -85,17 +85,17 @@ def run_inventory(runs_root, candidate_ids):
             'missing_candidate_instances': sorted(candidate_ids - matched),
             'verified_annotation_runs': 0, 'human_annotations': 0,
             'high_low_score_balance': None, 'rubric_boundary_cases_verified': False,
-            'note': 'Inventory only; matching runs must pass evidence binding before annotation. No scores inferred.',
+            'note': '仅作清单；匹配的运行须在标注前通过证据绑定检查。不推断分数。',
             'observed_runs': records}
 
 
 def updated_version(old, output, source, created):
     for h in ('## 衍生数据集清单', '## 实验记录索引', '## 版本变更日志'):
         if old.count(h) != 1:
-            raise ValueError(f'Expected one VERSION heading: {h}')
+            raise ValueError(f'VERSION 中必须恰有一个标题：{h}')
     before, after = old.split('## 实验记录索引', 1)
     if '## 衍生数据集清单' not in before or '## 版本变更日志' not in after:
-        raise ValueError('Invalid VERSION section order')
+        raise ValueError('VERSION 章节顺序无效')
     entry = f'''### {VERSION}
 
 - 状态：标注候选，未完成人工黄金标注；高低过程分均衡与真实Rubric边界尚未观测，不能当作LLM-as-Judge黄金答案。
@@ -115,17 +115,17 @@ def updated_version(old, output, source, created):
 def build(output_root=OUTPUT, version_path=ROOT / 'VERSION.md', runs_root=ROOT / 'outputs/swebench'):
     output, version_path = Path(output_root).resolve(), Path(version_path).resolve()
     if output.exists():
-        raise FileExistsError(f'Refusing existing output: {output}')
+        raise FileExistsError(f'拒绝使用已有输出：{output}')
     protected = [ROOT / 'data/raw', *(ROOT / 'data/processed' / x for x in
                  ('smoke-v1', 'layered-candidate-v1', 'layered-candidate-v2', 'specialty-candidate-v1'))]
     if (any(output.is_relative_to(p.resolve()) for p in protected)
             or version_path.is_relative_to(ROOT / 'data') or version_path.is_relative_to(output)):
-        raise ValueError('Output or VERSION points into protected data')
+        raise ValueError('输出或 VERSION 指向受保护数据')
     old = version_path.read_text()
     if VERSION in old:
-        raise ValueError('Gold candidate version already recorded')
+        raise ValueError('黄金候选集版本已有记录')
     if digest(RUBRIC) != RUBRIC_SHA:
-        raise ValueError('Rubric differs from pinned annotation baseline')
+        raise ValueError('Rubric 与固定标注基线不一致')
     parent_rows, parent = read_parent()
     selection = select_gold_candidates(parent_rows)
     rows, coverage = selection['rows'], selection['coverage']
@@ -171,13 +171,13 @@ def build(output_root=OUTPUT, version_path=ROOT / 'VERSION.md', runs_root=ROOT /
         read_parent()
         if (version_path.read_text() != old or digest(RUBRIC) != RUBRIC_SHA
                 or any(digest(ROOT / p) != h for p, h in source_hashes.items())):
-            raise ValueError('Inputs changed during construction')
+            raise ValueError('构建期间输入发生变化')
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=version_path.parent,
                                          prefix='.gold-version-', delete=False) as handle:
             version_tmp = Path(handle.name)
             handle.write(new_version)
         if output.exists():
-            raise FileExistsError('Output appeared during build')
+            raise FileExistsError('构建期间出现了同名输出')
         staging.rename(output)
         published = True
         version_tmp.replace(version_path)

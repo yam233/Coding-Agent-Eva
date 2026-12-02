@@ -85,7 +85,7 @@ class JudgeMetricsTests(unittest.TestCase):
 
     def test_fewshot_overlap_invalid_identity_nonhuman_gold_and_duplicates_rejected(self):
         gold, judge = fixture_reviews()
-        with self.assertRaisesRegex(ValueError, 'example'):
+        with self.assertRaisesRegex(ValueError, '示例'):
             self.api.compare_judge_reviews(gold, judge, excluded_example_instance_ids=['task-00'])
         for mutation in ('identity', 'gold_kind', 'judge_kind', 'candidate', 'duplicate', 'unknown'):
             left, right = copy.deepcopy((gold, judge))

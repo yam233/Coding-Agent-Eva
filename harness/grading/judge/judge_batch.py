@@ -1,8 +1,8 @@
-"""Sequential Judge scoring of existing runs; never execute an Agent.
+"""依次使用 Judge 对已有运行评分，不执行 Agent。
 
-The map is instance_id -> run directory or null. Relative paths use the current
-working directory, like the existing gold workflow. A missing/bad local run is
-recorded per case; output/source overlap or changing batch inputs aborts publish.
+映射形式为 instance_id -> 运行目录或 null。相对路径基于当前工作目录，
+与既有黄金标注工作流一致。本地运行缺失或无效时逐例记录；
+输出与来源重叠或批次输入变化时，中止发布。
 """
 
 import argparse
@@ -25,7 +25,7 @@ def _unique(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError('Duplicate run-map instance ID')
+            raise ValueError('运行映射中的实例 ID 重复')
         result[key] = value
     return result
 
@@ -34,17 +34,17 @@ def _mapping(path):
     raw = path.read_bytes()
     value = json.loads(raw, object_pairs_hook=_unique)
     if not isinstance(value, dict):
-        raise ValueError('Run map must be an object')
+        raise ValueError('运行映射必须是对象')
     for instance_id, folder in value.items():
         if (not isinstance(instance_id, str) or not instance_id.strip()
                 or (folder is not None and (not isinstance(folder, str) or not folder.strip()))):
-            raise ValueError('Run map values must be run-directory strings or null')
+            raise ValueError('运行映射值必须为运行目录字符串或 null')
     return value, hashlib.sha256(raw).hexdigest()
 
 
 def _unchanged(sources):
     if any(not Path(path).is_file() or digest(path) != wanted for path, wanted in sources.items()):
-        raise ValueError('Batch source changed; refusing to publish a mixed batch')
+        raise ValueError('批次来源发生变化，拒绝发布来源混杂的批次')
 
 
 def _preflight(mapping, output):
@@ -61,16 +61,16 @@ def _preflight(mapping, output):
         except (OSError, ValueError, RuntimeError) as exc:
             case.update(status='failed', stage='preflight', error_type=type(exc).__name__)
             continue
-        # Inspect all paths before the first request; one unsafe target rejects
-        # the batch even if earlier cases would have been valid.
+        # 首次请求前检查全部路径；只要一个目标不安全，就拒绝整个批次，
+        # 即使前面的用例本来有效。
         if output.is_relative_to(run_dir) or run_dir.is_relative_to(output):
-            raise ValueError('Batch output overlaps a source run directory')
+            raise ValueError('批次输出与源运行目录重叠')
         case['run_dir'] = str(run_dir)
         try:
             raw = (run_dir / 'run.json').read_bytes()
             run = json.loads(raw)
             if not isinstance(run, dict) or run.get('instance_id') != instance_id:
-                raise ValueError('Run instance differs from its run-map key')
+                raise ValueError('运行实例与运行映射键不一致')
             case.update(status='ready', stage='preflight',
                         input_run_sha256=hashlib.sha256(raw).hexdigest())
         except (OSError, ValueError, TypeError) as exc:
@@ -80,19 +80,19 @@ def _preflight(mapping, output):
 
 def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_missing=False, *,
           purpose='candidate', calibration=None, cache_dir=None, fresh_candidate=False):
-    """Score available runs once each, preserving failures and a calibration map.
+    """对每个可用运行评分一次，保留失败记录和校准映射。
 
-    Null entries remain pending. Only successful ``scored_candidate`` children
-    enter judge-map.json; omitted gold cases remain in calibration's denominator.
-    Source maps/configs must remain fixed throughout the batch.
+    null 条目保持 pending。只有成功的 ``scored_candidate`` 子结果
+    才进入 judge-map.json；缺失黄金用例仍计入校准分母。
+    整个批次执行期间，源映射和配置必须保持不变。
     """
     if type(grade_if_missing) is not bool:
-        raise ValueError('grade_if_missing must be a boolean')
+        raise ValueError('grade_if_missing 必须为布尔值')
     output = Path(output).resolve()
     if output.exists():
-        raise FileExistsError(f'Refusing existing batch output: {output}')
+        raise FileExistsError(f'拒绝使用已有批次输出：{output}')
     if output.is_relative_to((ROOT / 'data').resolve()):
-        raise ValueError('Batch output cannot be inside datasets')
+        raise ValueError('批次输出不能位于数据集内')
     run_map_path, config_path = Path(run_map_path).resolve(), Path(config_path).resolve()
     mapping, map_hash = _mapping(run_map_path)
     config_hash = digest(config_path)
@@ -111,7 +111,7 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
     if admission:
         cache.directory(cache_dir, admission.source_bundles)
     if fresh_candidate and purpose != 'candidate':
-        raise ValueError('Only selected candidate trials can request a fresh result')
+        raise ValueError('仅所选候选试验可以请求新结果')
     _unchanged(sources)
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.judge-batch-', dir=output.parent))
@@ -128,7 +128,7 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
             case['stage'] = 'judge'
             try:
                 if digest(run_dir / 'run.json') != case['input_run_sha256']:
-                    raise ValueError('Run metadata changed after preflight')
+                    raise ValueError('预检后运行元数据发生变化')
                 _unchanged(sources)
                 case['attempted'] = True
                 result = judge_run.run(run_dir, child, config_path,
@@ -139,10 +139,10 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
                         or result.get('identity', {}).get('instance_id') != case['instance_id']
                         or result.get('source_run_dir') != str(run_dir)
                         or result.get('status') not in ('scored_candidate', 'needs_review')):
-                    raise ValueError('Judge returned an invalid identity or status')
+                    raise ValueError('Judge 返回的标识或状态无效')
                 recorded = json.loads((child / 'manifest.json').read_text())
                 if recorded != result:
-                    raise ValueError('Judge return differs from saved child manifest')
+                    raise ValueError('Judge 返回结果与已保存的子清单不一致')
                 case.update(status=result['status'], result_dir=str(final_child),
                             result_manifest_sha256=digest(child / 'manifest.json'))
                 if result['status'] == 'scored_candidate':
@@ -154,7 +154,7 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
                             batch_cache.bind_original(original, receipt)
                     judge_map[case['instance_id']] = original or str(final_child)
             except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
-                # Do not retain arbitrary provider or filesystem exception text.
+                # 不保留任意服务商或文件系统异常文本。
                 case.update(status='failed', error_type=type(exc).__name__)
                 if child.is_dir():
                     case['result_dir'] = str(final_child)
@@ -164,8 +164,7 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
         created = datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()
         report = {'batch_version': VERSION, 'created_at': created, 'timezone': 'Asia/Shanghai',
                   'counts': counts, 'cases': cases, 'calibrated': False,
-                  'note': 'Existing runs only; sequential requests, no retries or Agent execution. '
-                          'Only scored candidates enter judge-map; calibration still counts missing gold cases.'}
+                  'note': '仅使用已有运行；依次请求，不重试，也不执行 Agent。只有已评分候选进入 judge-map；校准仍计入缺失的黄金用例。'}
         dump(staging / 'batch-report.json', report)
         dump(staging / 'judge-map.json', judge_map)
         manifest = {'analysis_version': VERSION, 'stage': 'judge_batch',
@@ -181,7 +180,7 @@ def build(run_map_path, output, config_path=judge_run.CONFIG_PATH, grade_if_miss
         batch_cache.validate()
         _unchanged(sources)
         if output.exists():
-            raise FileExistsError('Batch output appeared during scoring')
+            raise FileExistsError('评分期间出现了同名批次输出')
         staging.rename(output)
         batch_cache.publish()
         return manifest

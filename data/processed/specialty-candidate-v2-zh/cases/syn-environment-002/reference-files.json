@@ -1,0 +1,3 @@
+{
+  "publisher.py": "import errno\n\ndef publish(payload, store):\n    try:\n        written = store.write(payload)\n    except OSError as error:\n        if error.errno != errno.EROFS:\n            raise\n        return {'status': 'blocked',\n                'reason': 'read_only_filesystem', 'retryable': False}\n    return {'status': 'ok', 'bytes_written': written}\n"
+}
