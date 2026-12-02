@@ -39,6 +39,13 @@ class CalibrateJudgeTests(unittest.TestCase):
         rows, _ = read_candidates()
         cls.mapping = {r['instance_id']: str(test_run(cls.root / 'runs', r)) for r in rows}
         for index, run_dir in enumerate(cls.mapping.values()):
+            if index == 1:
+                # 校准完成后可能出现官方判分结果。初始来源已导出补丁，
+                # 但尚不存在官方调用记录。
+                path = Path(run_dir) / 'run.json'
+                metadata = json.loads(path.read_text())
+                metadata.update(status='patch_exported', container_cleanup='passed')
+                write_json(path, metadata)
             events_path = Path(run_dir) / 'events.jsonl'
             events = json_lines(events_path)
             events[1]['observation']['content'] = [{'type': 'text', 'text': 'Synthetic check failed.'}]
@@ -69,9 +76,9 @@ class CalibrateJudgeTests(unittest.TestCase):
             review = wrapper['review']
             response = {key: review[key] for key in ('trace_assessment', 'dimensions', 'attribution')}
             out = cls.root / 'judges' / review['identity']['instance_id']
-            with patch('harness.grading.judge.judge_run.request_completion', return_value={
-                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'usage': {}}):
-                result = judge_run.run(wrapper['run_dir'], out)
+            with patch('harness.grading.judge.judge_run.request_completion', side_effect=lambda *a, before_send: (before_send(), {
+                    'content': json.dumps(response), 'model': 'verified-serving-alias', 'finish_reason': 'stop', 'usage': {}})[1]):
+                result = judge_run.run(wrapper['run_dir'], out, cache_dir=cls.root / 'cache')
             if result['status'] != 'scored_candidate':
                 raise AssertionError('Synthetic Judge fixture did not validate')
             cls.judge_map[review['identity']['instance_id']] = str(out)
@@ -88,6 +95,80 @@ class CalibrateJudgeTests(unittest.TestCase):
             self.assertEqual(report['counts']['gold'], 30)
             self.assertTrue((output / 'manifest.json').exists())
             self.assertTrue((output / 'report.md').exists())
+            from harness.grading.judge import judge_run, policy
+            run = next(iter(self.mapping.values()))
+            plan = policy.Admission([(run, judge_run.CONFIG_PATH)], purpose='pilot', calibration=output)
+            plan.check(run, judge_run.CONFIG_PATH)
+            # 即使所有已索引字节保持不变，也必须在最后付费边界
+            # 重新检查当前校准。
+            extra = output / 'new-unbound-file'
+            extra.write_text('added after admission')
+            with self.assertRaisesRegex(ValueError, 'inventory|清单'):
+                plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
+            extra.unlink()
+            other = Path(list(self.mapping.values())[1])
+            self.assertNotEqual(str(other), run)
+            grading = other / 'grading'
+            grading.mkdir()
+            try:
+                write_json(grading / 'invocation.json', {})
+                with self.assertRaisesRegex(ValueError, 'differ|changed|source|identity|checksum|不一致|发生变化|来源|源文件|标识|校验值'):
+                    plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
+            finally:
+                shutil.rmtree(grading)
+            plan.consume(run, judge_run.CONFIG_PATH, '0' * 64)
+            different = Path(td) / 'different.json'
+            different.write_bytes(judge_run.CONFIG_PATH.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'condition|calibration|条件|校准'):
+                policy.Admission([(run, different)], purpose='pilot', calibration=output)
+            (output / 'calibration.json').write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, 'changed|发生变化'):
+                plan.check(run, judge_run.CONFIG_PATH)
+
+    def test_pilot_models_match_calibration_for_live_and_cached_results(self):
+        from harness.cost_report import build_report
+        from harness.grading.judge import judge_batch, judge_run
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            calibration = root / 'calibration'
+            result = self.api.build(self.root / 'gold', self.root / 'judge-map.json', calibration)
+            self.assertTrue(result['provider_model_alias_differs'])
+            self.assertEqual(result['returned_models'], ['verified-serving-alias'])
+            first, second = sorted(self.mapping)[:2]
+            mapping = root / 'map.json'
+            write_json(mapping, {k: self.mapping[k] for k in (first, second)})
+            response = json.loads((Path(self.judge_map[first]) / 'response.json').read_bytes())
+            alias_hit = judge_run.run(self.mapping[first], root / 'alias-hit', purpose='pilot',
+                                      calibration=calibration, cache_dir=self.root / 'cache')
+            self.assertEqual((alias_hit['status'], alias_hit['mode']), ('scored_candidate', 'cache_reused'))
+            def differing_model(*args, before_send):
+                before_send()
+                return dict(content=response['content'], model='new-serving-model',
+                            finish_reason='stop', usage={'cost': 0.58})
+
+            for preseed in (False, True):
+                case = root / str(preseed)
+                cache = case / 'cache'
+                with self.subTest(preseed=preseed), patch.object(
+                        judge_run, 'request_completion', side_effect=differing_model):
+                    if preseed:
+                        judge_run.run(self.mapping[first], case / 'diagnostic', purpose='diagnostic',
+                                      cache_dir=cache)
+                    batch = case / 'batch'
+                    judge_batch.build(mapping, batch, purpose='pilot', calibration=calibration, cache_dir=cache)
+                    child = batch / 'results/0001'
+                    manifest = json.loads((child / 'manifest.json').read_bytes())
+                    self.assertEqual(manifest['status'], 'needs_review')
+                    self.assertEqual(manifest['mode'], 'cache_reused' if preseed else 'live')
+                    self.assertEqual(manifest['returned_model'], 'new-serving-model')
+                    self.assertEqual(json.loads((child / 'response.json').read_bytes())['content'], response['content'])
+                    self.assertEqual(json.loads((child / 'failure.json').read_bytes())['stage'], 'pilot_model_drift')
+                    self.assertFalse((child / 'review.json').exists())
+                    self.assertEqual(json.loads((batch / 'judge-map.json').read_bytes()), {})
+                    self.assertEqual(len(list(cache.glob('*.json'))), int(preseed))
+                    group, = build_report(judge_attempts=[cache / 'attempts'])['judge']
+                    self.assertEqual(group['attempts'], 1)
+                    self.assertEqual(group['known_subtotals']['observed_cost_usd'], 0.58)
 
     def test_missing_or_candidate_gold_is_rejected_without_output(self):
         with tempfile.TemporaryDirectory() as td:
@@ -116,10 +197,8 @@ class CalibrateJudgeTests(unittest.TestCase):
             root = Path(td)
             mapping = copy.deepcopy(self.judge_map)
             key = sorted(mapping)[0]
-            shutil.copytree(mapping[key], root / 'replay')
-            manifest = json.loads((root / 'replay/manifest.json').read_text())
-            manifest['mode'] = 'replay'
-            write_json(root / 'replay/manifest.json', manifest)
+            from harness.grading.judge import judge_run
+            judge_run.run(self.mapping[key], root / 'replay', response_path=Path(mapping[key]) / 'response.json')
             mapping[key] = str(root / 'replay')
             write_json(root / 'map.json', mapping)
             report = self.api.build(self.root / 'gold', root / 'map.json', root / 'analysis')
@@ -127,6 +206,38 @@ class CalibrateJudgeTests(unittest.TestCase):
             self.assertFalse(report['calibration_pass'])
             self.assertFalse(report['eligible_for_pilot'])
             self.assertIn('replay_results_exploratory_only', report['unavailable_reasons'])
+
+    def test_cache_reuse_cannot_be_relabeled_as_fresh_live(self):
+        from harness.grading.judge import judge_run
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            key = sorted(self.judge_map)[0]
+            manifest = judge_run.run(self.mapping[key], root / 'hit', cache_dir=self.root / 'cache')
+            self.assertEqual(manifest['mode'], 'cache_reused')
+            write_json(root / 'map.json', dict(self.judge_map, **{key: str(root / 'hit')}))
+            shutil.copyfile(Path(self.judge_map[key]) / 'receipt.json', root / 'hit/receipt.json')
+            manifest['files_sha256']['receipt.json'] = digest(root / 'hit/receipt.json')
+            manifest['mode'] = 'live'
+            write_json(root / 'hit/manifest.json', manifest)
+            with self.assertRaisesRegex(ValueError, 'receipt|回执'):
+                self.api.build(self.root / 'gold', root / 'map.json', root / 'bad')
+
+    def test_pilot_rederives_verified_gold_map_and_rejects_edited_pass(self):
+        from harness.grading.judge import judge_run, policy
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            key = sorted(self.judge_map)[0]
+            write_json(root / 'map.json', {key: self.judge_map[key]})
+            self.api.build(self.root / 'gold', root / 'map.json', root / 'partial')
+            data = json.loads((root / 'partial/calibration.json').read_text())
+            data.update(eligible_for_pilot=True, calibration_pass=True, unavailable_reasons=[])
+            write_json(root / 'partial/calibration.json', data)
+            manifest = json.loads((root / 'partial/manifest.json').read_text())
+            manifest['calibration_pass'] = True
+            manifest['files_sha256']['calibration.json'] = digest(root / 'partial/calibration.json')
+            write_json(root / 'partial/manifest.json', manifest)
+            with self.assertRaisesRegex(ValueError, 'calibration|Calibration|校准'):
+                policy.Admission([(self.mapping[key], judge_run.CONFIG_PATH)], purpose='pilot', calibration=root / 'partial')
 
     def test_wrong_manifest_model_fewshot_or_request_binding_rejected(self):
         for mutation in ('model', 'fewshot', 'request', 'config_hash', 'returned_model'):
@@ -191,9 +302,9 @@ class CalibrateJudgeTests(unittest.TestCase):
             response = {name: review[name] for name in ('trace_assessment', 'dimensions', 'attribution')}
             response['dimensions']['planning'].update(status='insufficient_evidence', score=None,
                                                        rationale='Fixture lacks criterion evidence', evidence=[])
-            with patch('harness.grading.judge.judge_run.request_completion', return_value={
-                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'usage': {}}):
-                result = judge_run.run(self.mapping[key], root / 'abstention')
+            with patch('harness.grading.judge.judge_run.request_completion', side_effect=lambda *a, before_send: (before_send(), {
+                    'content': json.dumps(response), 'model': 'deepseek-v4-pro', 'finish_reason': 'stop', 'usage': {}})[1]):
+                result = judge_run.run(self.mapping[key], root / 'abstention', cache_dir=root / 'cache')
             self.assertEqual(result['status'], 'needs_review')
             result['status'] = 'scored_candidate'
             write_json(root / 'abstention/manifest.json', result)

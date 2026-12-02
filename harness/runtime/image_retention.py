@@ -97,6 +97,22 @@ def normalized(reference):
     return reference.removeprefix('docker.io/')
 
 
+def recorded_agent_reference(record, images):
+    """验证历史镜像记录绑定的配方标签，同时兼容旧 v1 记录。"""
+    legacy = 'coding-agent-eval/gold30-' + record['instance_id'].replace('__', '-') + ':v1'
+    recipe = images.get('build_recipe')
+    if not isinstance(recipe, dict) or recipe.get('version') != 'agent-image-recipe-v2':
+        if images.get('agent_image_tag', legacy) != legacy:
+            raise ValueError('历史 Agent 镜像标签缺少可验证的配方')
+        return legacy
+    from harness.runtime.prepare_images import task_image_recipe
+    cfg = {'instance_id': record['instance_id'], 'official_image': record['pinned_ref'],
+           'platform': recipe.get('platform'), 'agent_binary_sha256': recipe.get('binary_sha256'),
+           'agent_image_tag': images.get('agent_image_tag'), 'agent_build_recipe': recipe}
+    task_image_recipe(cfg)
+    return cfg['agent_image_tag']
+
+
 def eviction_references(record, image, expected_id, protected_ids, containers):
     if image.get('Id') != expected_id or not re.fullmatch(r'sha256:[a-f0-9]{64}', expected_id):
         raise ImageOwnershipError('镜像身份标识已变化')
@@ -105,7 +121,7 @@ def eviction_references(record, image, expected_id, protected_ids, containers):
     official = normalized(record['tag_ref']).rsplit(':', 1)[0]
     agent = 'coding-agent-eval/gold30-' + record['instance_id'].replace('__', '-')
     tags = {official + ':latest', official + ':harness-' + record['amd64_manifest']['digest'][7:23],
-            agent + ':v1'}
+            record.get('agent_image_tag', agent + ':v1')}
     references = list(dict.fromkeys((image.get('RepoTags') or []) + (image.get('RepoDigests') or [])))
     if not references:
         raise ImageOwnershipError('镜像没有归属本项目的引用')
@@ -169,7 +185,8 @@ def evict_case(record, images_path, policy, output, protected_ids):
     if images['pinned_ref'] != record['pinned_ref']:
         raise ValueError('历史镜像记录的锁定版本不一致')
     store, timeout = ROOT / policy['store'], policy['operation_timeout_seconds']
-    agent_ref = 'coding-agent-eval/gold30-' + record['instance_id'].replace('__', '-') + ':v1'
+    agent_ref = recorded_agent_reference(record, images)
+    record = dict(record, agent_image_tag=agent_ref)
     planned = []
     # 两个完整镜像都必须先归档，才能移除其中任意一个。
     for kind, ref in [('agent', agent_ref), ('official', record['pinned_ref'])]:
@@ -191,10 +208,10 @@ def evict_case(record, images_path, policy, output, protected_ids):
         raise RuntimeError('归属在移除期间发生变化；请检查部分移除审计') from error
 
 
-def ensure_capacity(record, records, states, output, policy, *, apt_mirror=None):
+def ensure_capacity(record, records, states, output, policy, *, apt_mirror=None, agent_config=None):
     budget = Budget(policy.get('admission_timeout_seconds', policy['operation_timeout_seconds']))
     with wall_deadline(budget):
-        return _ensure_capacity(record, records, states, output, policy, apt_mirror=apt_mirror)
+        return _ensure_capacity(record, records, states, output, policy, apt_mirror=apt_mirror, agent_config=agent_config)
 
 
 def ensure_execution_space(output, policy):
@@ -215,7 +232,7 @@ def _first_build_budget(measurement):
     return estimate_first_build_bytes(measurement, source['bytes'])
 
 
-def _ensure_capacity(record, records, states, output, policy, *, apt_mirror=None):
+def _ensure_capacity(record, records, states, output, policy, *, apt_mirror=None, agent_config=None):
     """根据主机实际物理空间判断准入；绝不将逻辑镜像大小视为可用空间。"""
     from harness.runtime.image_budget import estimate_required_bytes, estimate_archived_image_bytes
     from harness.runtime.image_store import record_path
@@ -226,7 +243,9 @@ def _ensure_capacity(record, records, states, output, policy, *, apt_mirror=None
     audit = {'started_at': now(), 'instance_id': record['instance_id'], 'evictions': [], 'skipped': []}
     report = audit_dir / ('admission-' + str(time.time_ns()) + '.json')
     protected = set()
-    for ref in (record['pinned_ref'], 'coding-agent-eval/gold30-' + record['instance_id'].replace('__', '-') + ':v1'):
+    agent_ref = (agent_config['agent_image_tag'] if agent_config is not None else
+                 'coding-agent-eval/gold30-' + record['instance_id'].replace('__', '-') + ':v1')
+    for ref in (record['pinned_ref'], agent_ref):
         image = inspect(ref)
         if image:
             protected.add(image['Id'])
@@ -234,10 +253,10 @@ def _ensure_capacity(record, records, states, output, policy, *, apt_mirror=None
     def measure():
         from harness.runtime.prepare_images import agent_recipe, recipe_matches
         official = inspect(record['pinned_ref'])
-        agent_ref = 'coding-agent-eval/gold30-' + record['instance_id'].replace('__', '-') + ':v1'
         agent = inspect(agent_ref)
-        if agent is not None and not recipe_matches(agent,
-                agent_recipe(record, apt_mirror, Budget(policy['operation_timeout_seconds']))):
+        recipe = (agent_config['agent_build_recipe'] if agent_config is not None else
+                  agent_recipe(record, apt_mirror, Budget(policy['operation_timeout_seconds'])))
+        if agent is not None and not recipe_matches(agent, recipe):
             raise ValueError('已安装 Agent 的构建配方不一致；拒绝隐式替换')
         cold_agent = agent is None and record_path(agent_ref, store).is_file()
         first_build = agent is None and not cold_agent

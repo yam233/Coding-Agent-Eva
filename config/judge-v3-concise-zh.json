@@ -1,0 +1,21 @@
+{
+  "config_version": "coding-judge-client-v2",
+  "provider": "opencode-go",
+  "source_config": "config/openhands.json",
+  "base_url": "https://opencode.ai/inference/go/openai/v1",
+  "model_id": "deepseek-v4-pro",
+  "key_env": "OPENCODE_API_KEY",
+  "key_file": ".secrets/opencode_api_key",
+  "temperature": 0,
+  "max_output_tokens": 4096,
+  "timeout_seconds": 120,
+  "max_input_bytes": 240000,
+  "max_response_bytes": 1048576,
+  "num_retries": 0,
+  "prompt_version": "coding-judge-prompt-v3-concise-zh",
+  "observation_excerpt": {
+    "threshold_utf8_bytes": 8192,
+    "head_utf8_bytes": 4096,
+    "tail_utf8_bytes": 4096
+  }
+}

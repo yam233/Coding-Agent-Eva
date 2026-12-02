@@ -2,6 +2,12 @@
 
 本阶段已接入自动软评分与校准工具；当前没有正式人工黄金标签，不能报告85%达标或完全替代人工。用户已选择单人两轮标注，A轮完成后至少等待7整天再盲做B轮，见[黄金标注规范](gold-annotation.md)。
 
+## 中文提示词与版本选择（2026-12-02 合并后）
+
+默认完整版使用 `coding-judge-prompt-v3-zh` 和中文原创少样本，连接参数继续读取 `config/judge-v1.json`。可选中文版简短提示词为 `coding-judge-prompt-v3-concise-zh`，配置为 `config/judge-v3-concise-zh.json`；只有显式指定才启用。主分支原有 `config/judge-v2.json` 及其提示词文本保留，用于区分旧版条件。
+
+三个版本按实际提示词、配置、输入证据和实现指纹区分缓存与费用记录；保留主分支的付费试跑门槛、请求留档、缓存核验与来源复核。中文化不是校准结果，本次合并未调用模型或重跑30条任务。版本清单见 `config/judge-v3-zh.manifest.json`。
+
 ## 判分与输入
 
 硬判分继续使用项目固定的SWE-bench 4.1.0官方脚本，经`harness.grading.grade_swebench`在独立容器运行；新模块不重写官方判分，不把判分未完成视为硬0。官方调用方式见[SWE-bench说明](https://www.swebench.com/SWE-bench/guides/evaluation/)，项目实际基线以VERSION固定commit为准。
@@ -12,17 +18,19 @@ Judge输入为原始issue、OpenHands原生轨迹的可见行动/观察/消息�
 
 ## 单条与批量使用
 
+默认付费范围为固定 30 条候选。范围外小样本诊断须使用 `--purpose diagnostic`，校准后的试用须指定 `--purpose pilot --calibration <校准目录>`。诊断和试用每次操作各限 3 个付费名额。v2 候选、离线双条件对照和记账命令见[运行预算与 Judge 对照](resource-budget.md)。
+
 ```bash
 # 只准备请求与证据，不调用模型
 .venv/bin/python -m harness.grading.judge.judge_run prepare outputs/swebench/<run_id> --output outputs/judge/<new-preflight>
 
-# 使用已有官方判分；只调用Judge一次
-.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --output outputs/judge/<new-result>
+# 单条诊断，复用已有官方判分，未命中缓存时最多发出一次请求
+.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --purpose diagnostic --output outputs/judge/<new-result>
 
 # 已导出patch但还没有grading目录时，先调用原官方判分入口
-.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --grade-if-missing --output outputs/judge/<new-result>
+.venv/bin/python -m harness.grading.judge.judge_run run outputs/swebench/<run_id> --purpose diagnostic --grade-if-missing --output outputs/judge/<new-result>
 
-# 真实轨迹就绪后，顺序批量评分；run-map为instance_id到run目录/null的JSON
+# 仅对固定30条候选的已就绪轨迹顺序评分，run-map 为 instance_id 到 run 目录/null 的 JSON
 .venv/bin/python -m harness.grading.judge.judge_batch --run-map outputs/gold-run-map.json --output outputs/judge/<new-batch>
 ```
 

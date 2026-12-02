@@ -20,6 +20,36 @@ class RetentionTests(unittest.TestCase):
                       'RepoTags': ['coding-agent-eval/gold30-example-project-1:v1'],
                       'RepoDigests': ['coding-agent-eval/gold30-example-project-1@sha256:'+'b'*64]}
 
+    def test_recipe_tag_is_bound_and_used_for_storage_admission(self):
+        import shutil
+        from harness.runtime import prepare_images
+        recipe = prepare_images.agent_recipe(self.record, None, prepare_images.Budget(5),
+                                             proxy_url=prepare_images.DEFAULT_IMAGE_PROXY)
+        tag = prepare_images.agent_image_tag(self.record, recipe)
+        images = {'build_recipe': recipe, 'agent_image_tag': tag}
+        self.assertEqual(self.api.recorded_agent_reference(self.record, images), tag)
+        with self.assertRaises(ValueError):
+            self.api.recorded_agent_reference(self.record, dict(images, agent_image_tag=tag[:-1] + 'z'))
+        cfg = {'agent_image_tag': tag, 'agent_build_recipe': recipe}
+        current = dict(self.record, image_config={'rootfs_diff_ids': []})
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td).resolve()
+            with patch.object(self.api, 'inspect', return_value=self.image) as inspected, \
+                    patch.object(prepare_images, 'recipe_matches', return_value=True) as checked, \
+                    patch.object(self.api, '_first_build_budget') as first, \
+                    patch.object(self.api.shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(1000, 960, 40)):
+                audit = self.api._ensure_capacity(current, [current], {}, out,
+                    {'store': '.cache/harness-images', 'reserve_bytes': 10, 'workspace_bytes': 20,
+                     'operation_timeout_seconds': 30}, agent_config=cfg)
+            self.assertEqual(audit['status'], 'admitted')
+            self.assertIn(tag, [call.args[0] for call in inspected.call_args_list])
+            checked.assert_called_once_with(self.image, recipe)
+            first.assert_not_called()
+        scoped = dict(self.record, agent_image_tag=tag)
+        image = dict(self.image, RepoTags=[tag])
+        self.assertEqual(self.api.eviction_references(scoped, image, image['Id'], set(), set()),
+                         image['RepoTags'] + image['RepoDigests'])
+
     def test_foreign_alias_protects_whole_image(self):
         self.image['RepoTags'].append('other-project/important:latest')
         with self.assertRaisesRegex(ValueError, '外部引用'):

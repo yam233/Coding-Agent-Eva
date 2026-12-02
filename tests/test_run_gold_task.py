@@ -1,9 +1,11 @@
 """仅验证运行器边界；测试绝不调用模型或 Docker。"""
 import copy
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib
 import importlib.util
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -42,6 +44,42 @@ class RunGoldTaskTests(unittest.TestCase):
         self.assertIsNotNone(importlib.util.find_spec('harness.runtime.run_gold_task'))
         self.api = importlib.import_module('harness.runtime.run_gold_task')
 
+    def test_bounded_runner_cannot_drop_transport_budget_or_raise_output_limit(self):
+        from harness import batch_run
+        policy, _ = batch_run.load_execution_policy(ROOT / 'config/execution-budget-v1.json')
+        cfg = batch_run.apply_execution_policy(config(), policy)
+        for change in ({'model_transport':None}, {'resource_budget':None}, {'max_output_tokens':8192},
+                       {'agent_timeout_seconds':301}, {'max_iterations':61}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as td:
+                path = Path(td) / 'config.json'
+                path.write_text(json.dumps(dict(cfg, **change)))
+                with self.assertRaises(ValueError):
+                    self.api.load_task(path, Path(td) / 'run')
+
+    def test_coordinator_bound_hash_rejects_config_with_removed_limits(self):
+        from harness import batch_run
+        policy, _ = batch_run.load_execution_policy(ROOT / 'config/execution-budget-v1.json')
+        legacy = config()
+        expected = self.api.sha(json.dumps(batch_run.apply_execution_policy(legacy, policy)).encode())
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'config.json'
+            path.write_text(json.dumps(legacy))
+            with self.assertRaisesRegex(ValueError, '协调进程'):
+                self.api.load_task(path, Path(td) / 'run', expected_sha256=expected)
+
+    def test_interrupted_final_record_publication_exposes_only_complete_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            final = Path(td) / 'run.json'
+            def interrupt_write(path, _value):
+                path.write_text('{"run_id":')
+                self.assertFalse(final.exists())
+                raise OSError('simulated interruption')
+            with patch.object(self.api, 'dump', side_effect=interrupt_write), self.assertRaises(OSError):
+                self.api.atomic_dump(final, {'run_id':'example'})
+            self.assertFalse(final.exists())
+            self.api.atomic_dump(final, {'run_id':'example'})
+            self.assertEqual(json.loads(final.read_text()), {'run_id':'example'})
+
     def test_load_only_selected_immutable_four_field_input(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); path = root / 'cfg.json'; path.write_text(json.dumps(config()))
@@ -61,6 +99,130 @@ class RunGoldTaskTests(unittest.TestCase):
                 path = root / 'cfg.json'; path.write_text(json.dumps(cfg))
                 with self.assertRaises(ValueError):
                     self.api.load_task(path, root / 'run')
+
+    def recipe_task(self, root):
+        from harness.batch_run import task_config
+        legacy = config()
+        cfg = task_config({'instance_id': legacy['instance_id'], 'pinned_ref': legacy['official_image']})
+        path = root / 'task-config.json'
+        path.write_text(json.dumps(cfg))
+        return path, cfg
+
+    def test_recipe_task_requires_matching_preparation_record_and_actual_image_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, config = self.recipe_task(root)
+            output = root / 'run'
+            with self.assertRaisesRegex(ValueError, '准备记录'):
+                self.api.load_task(path, output)
+            image_id = 'sha256:' + 'e' * 64
+            prepared = root / 'images.json'
+            images = {'pinned_ref': config['official_image'], 'agent_image_tag': config['agent_image_tag'],
+                      'build_recipe': config['agent_build_recipe'], 'agent': {'Id': image_id}}
+            prepared.write_text(json.dumps(images))
+            cfg, _, _, sources = self.api.load_task(path, output)
+            self.assertEqual(cfg['agent_image_id'], image_id)
+            self.assertIn(str(prepared.resolve()), sources)
+            prepared.write_text(json.dumps(dict(images, build_recipe={'sha256': 'wrong'})))
+            with self.assertRaisesRegex(ValueError, '准备记录'):
+                self.api.load_task(path, output)
+
+    def test_retagged_or_wrongly_labelled_image_is_rejected_before_credentials(self):
+        for swapped_id, wrong_label in [(True, False), (False, True)]:
+            with self.subTest(swapped_id=swapped_id), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                path, cfg = self.recipe_task(root)
+                image_id = 'sha256:' + 'e' * 64
+                (root / 'images.json').write_text(json.dumps({
+                    'pinned_ref': cfg['official_image'], 'agent_image_tag': cfg['agent_image_tag'],
+                    'build_recipe': cfg.get('agent_build_recipe'), 'agent': {'Id': image_id}}))
+                official = {'Id': 'sha256:' + 'f' * 64, 'Architecture': 'amd64', 'Os': 'linux',
+                            'RootFS': {'Layers': ['base-layer']},
+                            'Descriptor': {'digest': cfg['official_image'].rsplit('@', 1)[-1]}}
+                recipe = cfg.get('agent_build_recipe', {'sha256': 'expected'})
+                agent = dict(official, Id='sha256:' + 'd' * 64 if swapped_id else image_id,
+                             Config={'Labels': {
+                                 'org.coding-agent-eval.build-recipe-sha256': 'wrong' if wrong_label else recipe['sha256'],
+                                 'org.coding-agent-eval.apt-mirror': ''}})
+                with patch.object(self.api.subprocess, 'check_output', side_effect=[
+                        json.dumps([agent]), json.dumps([official])]), \
+                        patch.object(self.api, 'read_api_key', side_effect=AssertionError('Image must be verified first')) as credentials:
+                    result = self.api.execute(path, root / 'run')
+                self.assertEqual(result['status'], 'failed')
+                self.assertIn('Agent 镜像', result['error']['message'])
+                credentials.assert_not_called()
+
+    @unittest.skipUnless(importlib.util.find_spec('openhands'), 'Requires pinned .venv-openhands SDK')
+    def test_unreadable_terminal_receipts_still_verify_cleanup_and_publish_failed_run(self):
+        from harness import batch_run
+        from harness.runtime.model_relay import ModelRelay
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            stack.callback(logging.disable, logging.root.manager.disable)
+            root, cid = Path(temp).resolve(), 'c'*64
+            output = root/'run'
+            path, cfg = self.recipe_task(root)
+            policy, _ = batch_run.load_execution_policy(ROOT/'config/execution-budget-v1.json')
+            cfg = batch_run.apply_execution_policy(cfg,policy)
+            path.write_text(json.dumps(cfg))
+            image_id = 'sha256:'+'f'*64
+            (root/'images.json').write_text(json.dumps({'pinned_ref':cfg['official_image'],
+                'agent_image_tag':cfg['agent_image_tag'],'build_recipe':cfg['agent_build_recipe'],
+                'agent':{'Id':image_id}}))
+            official = {'Id':image_id,'Architecture':'amd64','Os':'linux','Created':'test',
+                'Descriptor':{'digest':cfg['official_image'].rsplit('@',1)[1]},'RootFS':{'Layers':['base']}}
+            stack.enter_context(patch.object(self.api.subprocess,'check_output',return_value=json.dumps([official])))
+            stack.enter_context(patch.object(self.api,'verify_recipe_agent'))
+            stack.enter_context(patch.object(self.api,'read_api_key',return_value='fixture-key'))
+            stack.enter_context(patch.object(self.api,'check_ready',return_value={}))
+            stack.enter_context(patch.object(self.api,'archive_source',return_value=self.api.source_manifest()))
+            fake_relay = stack.enter_context(patch('harness.runtime.model_relay.ModelRelay',autospec=ModelRelay)).return_value
+            fake_relay.base_url = 'http://host.docker.internal:1/v1'
+            fake_relay.token = 'fixture-relay'
+            fake_relay.ledger = None
+            fake_relay.summary.return_value = {}
+            fake_relay.probe_connection.return_value = {}
+            workspace = Mock()
+            workspace.get_server_info.return_value = dict.fromkeys(
+                ('version','sdk_version','tools_version','workspace_version'),'1.64.1')
+            workspace.execute_command.return_value = SimpleNamespace(exit_code=0,stdout='',stderr='')
+
+            @contextmanager
+            def manager(image,url,policy,report):
+                report.update(container_id=cid,terminal_network={'agent_base_url':url})
+                (output/'terminal-views.jsonl').touch()
+                yield workspace
+            stack.enter_context(patch.object(self.api,'isolated_workspace',manager))
+            conversation = stack.enter_context(patch.object(self.api,'create_conversation')).return_value
+            conversation.state.execution_status.value = 'finished'
+            removed = stack.enter_context(patch.object(self.api,'ensure_container_removed'))
+            read = Path.read_bytes
+            receipts = {'terminal-source.json','terminal-views.jsonl'}
+            def read_except_receipts(path):
+                if path.parent == output and path.name in receipts:
+                    raise PermissionError('unreadable fixture receipt')
+                return read(path)
+            stack.enter_context(patch.object(Path,'read_bytes',read_except_receipts))
+            stack.enter_context(patch.dict(os.environ,{'OH_SESSION_API_KEYS_0':'before-fixture'}))
+            self.api.execute(path, output)
+            recorded = json.loads((output/'run.json').read_text())
+            self.assertEqual(recorded['status'],'failed')
+            self.assertEqual(recorded['container_cleanup'],'passed')
+            self.assertEqual(set(recorded['terminal_evidence_errors']), receipts)
+            self.assertTrue(all(v == 'PermissionError' for v in recorded['terminal_evidence_errors'].values()))
+            self.assertEqual(json.loads((output/'runtime-state.json').read_text())['stage'],'finalized')
+            self.assertEqual(os.environ['OH_SESSION_API_KEYS_0'],'before-fixture')
+            removed.assert_called_once_with(cid)
+
+    def test_missing_view_sidecar_is_optional_only_when_transport_recorded_no_views(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            (output/'terminal-source.json').write_text('{}')
+            for count, expected in [(0,'patch_exported'), (1,'failed')]:
+                report = {'status':'patch_exported', 'model_transport':{'summary':{'terminal_views_recorded':count}}}
+                self.api.bind_terminal_evidence(output, report)
+                self.assertEqual(report['status'],expected)
+                if count:
+                    self.assertEqual(report['terminal_evidence_errors'],{'terminal-views.jsonl':'FileNotFoundError'})
 
     def test_output_cannot_overwrite_or_enter_datasets(self):
         with tempfile.TemporaryDirectory() as td:
@@ -152,6 +314,40 @@ class RunGoldTaskTests(unittest.TestCase):
             with patch('harness.runtime.run_gold_task.archive_outputs', side_effect=collect):
                 self.api.finish_conversation(conversation, 'container', events(), Path(td), [], report)
             self.assertEqual(order, ['archive','close'])
+
+    def test_parameter_rejection_needs_no_pty_but_invalid_or_executed_actions_do(self):
+        rejected = [
+            {'kind': 'ActionEvent', 'id': 'a1', 'source': 'agent', 'tool_name': 'terminal',
+             'tool_call_id': 'call-1', 'action': None},
+            {'kind': 'AgentErrorEvent', 'id': 'e1', 'source': 'agent', 'parent_id': 'a1',
+             'tool_name': 'terminal', 'tool_call_id': 'call-1', 'classification': {'kind': 'agent_action'},
+             'error': "Error validating tool 'terminal': Invalid parameters. Arguments: unparseable JSON"},
+        ]
+        invalid = copy.deepcopy(rejected)
+        invalid[1]['tool_call_id'] = 'different-call'
+        for trace, expected in ((rejected, True), (invalid, False), (events(), False)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as td:
+                report = {'status': 'patch_exported', 'execution_status': 'finished',
+                          'config': {'terminal_policy': {'enabled': True}}}
+                source = dict(self.api.source_manifest(), complete=True)
+                with patch.object(self.api, 'archive_source', return_value=source), \
+                        patch.object(self.api, 'archive_outputs', return_value={'files': []}):
+                    self.api.finish_conversation(Mock(), 'c' * 64, trace, Path(td), [], report)
+                saved = json.loads((Path(td) / 'terminal-source.json').read_text())
+                self.assertIs(saved['complete'], expected)
+                self.assertEqual(bool(saved['omissions']), not expected)
+
+    def test_budget_prompt_is_explicit_only_for_new_transport(self):
+        row = {'problem_statement': 'Original issue remains byte-for-byte.'}
+        cfg = {'agent_timeout_seconds': 300, 'model_transport': 'host-relay-v1'}
+        clock = self.api.task_budget_clock('2023-11-15T06:13:20+08:00', 300)
+        legacy = self.api.task_prompt(row, {'agent_timeout_seconds': 300}, None)
+        bounded = self.api.task_prompt(row, cfg, clock)
+        self.assertNotIn('300 秒', legacy)
+        self.assertIn('300 秒', bounded)
+        self.assertIn(str(clock['hard_deadline_unix_seconds']), bounded)
+        self.assertIn('针对性测试', bounded)
+        self.assertTrue(bounded.endswith(row['problem_statement']))
 
     def test_total_deadline_cannot_be_extended_by_recent_events(self):
         cfg = {'agent_timeout_seconds': 600, 'idle_timeout_seconds': 300}

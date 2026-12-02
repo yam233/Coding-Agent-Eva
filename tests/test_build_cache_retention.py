@@ -69,6 +69,17 @@ class CacheQualificationTests(unittest.TestCase):
         self.assertNotIn(self.shared, result['qualified_ids'])
         self.assertEqual(result['evidence']['external_parent_ids'], [self.shared])
 
+    def test_recipe_cache_requires_the_exact_bound_image_tag(self):
+        tag = 'coding-agent-eval/gold30-example-project-1:recipe-' + 'a' * 64
+        self.evidence['agent_image_tag'] = tag
+        self.evidence['build_metadata']['image.name'] = tag
+        self.assertEqual(self.qualify()['qualified_ids'], [self.ids[1], self.ids[0]])
+        self.evidence['build_metadata']['image.name'] = tag[:-1] + 'b'
+        self.assert_refused('build_identity_unbound')
+        self.evidence['agent_image_tag'] = 'foreign/project:recipe-' + 'a' * 64
+        self.evidence['build_metadata']['image.name'] = self.evidence['agent_image_tag']
+        self.assert_refused('build_identity_unbound')
+
     def test_overlapping_build_disqualifies_even_if_it_failed(self):
         other = dict(self.history, Ref='g' * 25, Status='failed',
                      StartedAt='2026-12-02T03:21:00Z')

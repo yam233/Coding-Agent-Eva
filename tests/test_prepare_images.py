@@ -16,7 +16,7 @@ import tempfile
 import time
 import unittest
 import warnings
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from unittest.mock import patch
 
 from urllib.error import HTTPError, URLError
@@ -140,7 +140,7 @@ class PrepareImagesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.api.verify_official(row, dict(image, Descriptor={'digest': 'wrong'}))
         with self.assertRaises(ValueError):
-            self.api.verify_agent(row, dict(image, Config={'Env': ['HTTPS_PROXY=http://secret']}))
+            self.api.verify_agent(row['image_config']['rootfs_diff_ids'], dict(image, Config={'Env': ['HTTPS_PROXY=http://secret']}))
 
     def test_cached_blob_reused_only_after_full_hash_check(self):
         good = self.root / 'old'
@@ -379,8 +379,8 @@ class PrepareImagesTests(unittest.TestCase):
             self.assertEqual(args, ['docker', 'load', '--platform', 'linux/amd64'])
             return real_popen([sys.executable, '-c', reader], **kwargs)
         with patch.object(self.api, 'ROOT', self.root):
-            recipe = self.api.agent_recipe(row, None, self.api.Budget(5))
-            agent = dict(official, Id='agent-id', Config={'Env': [], 'Labels': {
+            recipe = self.api.agent_recipe(row, None, self.api.Budget(5), proxy_url=self.api.DEFAULT_IMAGE_PROXY)
+            agent = dict(official, Id='sha256:' + 'b' * 64, Config={'Env': [], 'Labels': {
                 self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: ''}})
             for valid_pin in (True, False):
                 with self.subTest(valid_pin=valid_pin):
@@ -434,8 +434,9 @@ class PrepareImagesTests(unittest.TestCase):
         path, row = registry_fixture(self.root)
         official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
                     'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
-        recipe = self.api.agent_recipe(row, None, self.api.Budget(5))
-        agent = dict(official, Id='agent-id', Config={'Env': ['SAFE=1'], 'Labels': {
+        recipe = self.api.agent_recipe(row, None, self.api.Budget(5), proxy_url='http://127.0.0.1:7890')
+        agent_id = 'sha256:' + 'e' * 64
+        agent = dict(official, Id=agent_id, Config={'Env': ['SAFE=1'], 'Labels': {
             self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: ''}})
         with patch.object(self.api, 'inspect_image', side_effect=[official, agent]), \
                 patch.object(self.api, 'run_command', side_effect=AssertionError('不得构建或下载')), \
@@ -443,7 +444,7 @@ class PrepareImagesTests(unittest.TestCase):
             result = self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5)
         self.assertEqual(result['status'], 'ready')
         saved = json.loads((self.root / 'case/images.json').read_text())
-        self.assertEqual(saved['agent']['Id'], 'agent-id')
+        self.assertEqual(saved['agent']['Id'], agent_id)
         self.assertNotIn('Config', saved['agent'])
         self.assertNotIn('SAFE', json.dumps(saved))
 
@@ -498,19 +499,11 @@ class PrepareImagesTests(unittest.TestCase):
         self.assertIn('守护进程', report['note'])
         self.assertEqual(archive.read_bytes(), b'prior')
 
-    def test_build_timeout_keeps_prior_cache_inventory_for_scoped_cleanup(self):
+    def test_build_timeout_keeps_prior_cache_inventory_for_investigation(self):
         path, row = registry_fixture(self.root)
         official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
                     'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
-        binary = self.root / '.cache/agent-binary-context/usr/local/bin/openhands-agent-server'
-        binary.parent.mkdir(parents=True)
-        binary.write_bytes(b'fixture binary')
-        (self.root / 'config').mkdir()
-        (self.root / 'config/swebench-agent-binary.json').write_text(json.dumps({
-            'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}))
-        dockerfile = self.root / 'docker/swebench-agent/Dockerfile'
-        dockerfile.parent.mkdir(parents=True)
-        dockerfile.write_text('# fixture build recipe\n')
+        self.build_inputs()
         def command(args, *unused, **kwargs):
             if args[1:3] == ['buildx', 'du']:
                 return subprocess.CompletedProcess(args, 0, '{"ID":"preexisting","Reclaimable":true}\n', '')
@@ -639,40 +632,177 @@ class PrepareImagesTests(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.killpg(group, 0)
 
-    def test_cached_agent_with_wrong_recipe_forces_a_new_build(self):
-        path, row = registry_fixture(self.root)
-        official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
-                    'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
+    def build_inputs(self):
         binary = self.root / '.cache/agent-binary-context/usr/local/bin/openhands-agent-server'
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b'fixture binary')
+        binary.chmod(0o755)
         (self.root / 'config').mkdir()
         (self.root / 'config/swebench-agent-binary.json').write_text(json.dumps({
             'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}))
         dockerfile = self.root / 'docker/swebench-agent/Dockerfile'
         dockerfile.parent.mkdir(parents=True)
         dockerfile.write_text('# current build recipe\n')
-        cached = dict(official, Id='old-agent', Config={'Labels': {self.api.RECIPE_LABEL: 'old-recipe'}})
-        built = dict(official, Id='new-agent')
-        commands = []
+        return dockerfile
+
+    def test_recipe_identity_changes_with_base_platform_mirror_proxy_and_context(self):
+        _, row = registry_fixture(self.root)
+        dockerfile = self.build_inputs()
+        budget = self.api.Budget(5)
+        with patch.object(self.api, 'ROOT', self.root):
+            recipe = self.api.agent_recipe(row, None, budget)
+            variants = [
+                self.api.agent_recipe(dict(row, pinned_ref='example@sha256:' + 'a' * 64), None, budget),
+                self.api.agent_recipe(row, None, budget, platform='linux/arm64'),
+                self.api.agent_recipe(row, self.api.APT_MIRROR, budget),
+                self.api.agent_recipe(row, None, budget, proxy_url='http://127.0.0.1:7999'),
+            ]
+            (dockerfile.parent / 'dependency.txt').write_text('new primary context input')
+            variants.append(self.api.agent_recipe(row, None, budget))
+            dockerfile.write_text('# changed Dockerfile\n')
+            variants.append(self.api.agent_recipe(row, None, budget))
+            provenance = self.root / 'config/swebench-agent-binary.json'
+            provenance.write_text(json.dumps({'binary_sha256': 'b' * 64}))
+            variants.append(self.api.agent_recipe(row, None, budget))
+        recipes = [recipe, *variants]
+        self.assertEqual(len({r['sha256'] for r in recipes}), len(recipes))
+        self.assertEqual(len({self.api.agent_image_tag(row, r) for r in recipes}), len(recipes))
+
+    def test_mismatched_task_config_is_rejected_before_docker(self):
+        from harness.batch_run import task_config
+        path, row = registry_fixture(self.root)
+        config = self.root / 'task-config.json'
+        config.write_text(json.dumps(task_config(row)))
+        with patch.object(self.api, 'inspect_image') as inspect, redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, '配方'):
+                self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5,
+                                 apt_mirror=self.api.APT_MIRROR, task_config_path=config)
+        inspect.assert_not_called()
+
+    def test_changed_recipe_builds_under_a_new_tag_and_preserves_existing_image(self):
+        path, row = registry_fixture(self.root)
+        dockerfile = self.build_inputs()
+        original_recipe_source = dockerfile.read_bytes()
+        official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
+                    'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
+        images, commands = {row['pinned_ref']: official}, []
+
         def build(args, *unused):
+            self.assertEqual(args[:2], ['docker', 'build'])
+            tag = args[args.index('-t') + 1]
+            self.assertNotIn(tag, images, 'An immutable tag must never be overwritten')
             commands.append(args)
-            args_values = {arg.split('=', 1)[0]: arg.split('=', 1)[1] for arg in args if '=' in arg}
-            built['Config'] = {'Labels': {self.api.RECIPE_LABEL: args_values['HARNESS_RECIPE_SHA256'],
-                                        self.api.MIRROR_LABEL: args_values['APT_MIRROR']}}
+            args_values = dict(arg.split('=', 1) for arg in args if '=' in arg)
+            images[tag] = dict(official, Id='sha256:' + str(len(commands)) * 64, Config={'Labels': {
+                self.api.RECIPE_LABEL: args_values['HARNESS_RECIPE_SHA256'],
+                self.api.MIRROR_LABEL: args_values['APT_MIRROR']}})
             return subprocess.CompletedProcess(args, 0)
+
+        def read_only_command(args, *unused, **kwargs):
+            self.assertEqual(args[:3], ['docker', 'buildx', 'du'])
+            return subprocess.CompletedProcess(args, 0, '', '')
+
         with patch.object(self.api, 'ROOT', self.root), \
-                patch.object(self.api, 'inspect_image', side_effect=[official, cached, built]), \
-                patch.object(self.api, 'run_command', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+                patch.object(self.api, 'inspect_image', side_effect=lambda ref, _: images.get(ref)), \
+                patch.object(self.api, 'run_command', side_effect=read_only_command), \
                 patch.object(self.api, 'run_build', side_effect=build), redirect_stdout(io.StringIO()):
-            result = self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5,
-                                      apt_mirror='https://mirrors.aliyun.com/ubuntu/')
-        self.assertEqual(result['status'], 'ready')
-        self.assertEqual(result['agent_image_id'], 'new-agent')
-        self.assertEqual(result['cached_agent_rejected'], 'build_recipe_or_mirror_mismatch')
-        self.assertEqual(len(commands), 1)
-        self.assertIn('APT_MIRROR=https://mirrors.aliyun.com/ubuntu/', commands[0])
-        self.assertIn('--progress=plain', commands[0])
+            first = self.api.prepare(path, row['instance_id'], self.root / 'first', timeout=5)
+            reused = self.api.prepare(path, row['instance_id'], self.root / 'second', timeout=5)
+            self.assertEqual(reused['agent_image_id'], first['agent_image_id'])
+            dockerfile.write_text('# new build recipe\n')
+            changed = self.api.prepare(path, row['instance_id'], self.root / 'third', timeout=5,
+                                       apt_mirror=self.api.APT_MIRROR)
+            dockerfile.write_bytes(original_recipe_source)
+            reverted = self.api.prepare(path, row['instance_id'], self.root / 'fourth', timeout=5)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(reverted['agent_image_id'], first['agent_image_id'])
+        self.assertIn('APT_MIRROR=' + self.api.APT_MIRROR, commands[1])
+        self.assertIn('--progress=plain', commands[1])
+        self.assertNotEqual(changed['agent_image_id'], first['agent_image_id'])
+        self.assertEqual(len(images), 3)
+        saved = json.loads((self.root / 'first/images.json').read_text())
+        self.assertEqual(images[saved['agent_image_tag']]['Id'], first['agent_image_id'])
+
+    def test_overlapping_different_recipes_cannot_publish_to_the_same_output(self):
+        from harness import batch_run
+        path, row = registry_fixture(self.root)
+        official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
+                    'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
+        owner_recipe = self.api.agent_recipe(row, None, self.api.Budget(5), proxy_url=self.api.DEFAULT_IMAGE_PROXY)
+        other_recipe = self.api.agent_recipe(row, self.api.APT_MIRROR, self.api.Budget(5),
+                                             proxy_url=self.api.DEFAULT_IMAGE_PROXY)
+        legacy = batch_run.task_config(row)
+        owner_id = 'sha256:' + 'a' * 64
+        images = {row['pinned_ref']: official}
+        for recipe, image_id in ((owner_recipe, owner_id), (other_recipe, 'sha256:' + 'b' * 64),
+                                 (legacy['agent_build_recipe'], 'sha256:' + 'c' * 64)):
+            images[self.api.agent_image_tag(row, recipe)] = dict(official, Id=image_id, Config={'Labels': {
+                self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: recipe['apt_mirror']}})
+
+        for mode in ('bounded', 'legacy'):
+            with self.subTest(mode=mode):
+                output = self.root / mode
+                self.assertFalse(output.exists())
+                overlaps = []
+
+                def inspect(ref, *unused):
+                    if ref == row['pinned_ref'] and not overlaps:
+                        overlaps.append(ref)
+                        images_path = output / 'images.json'
+                        self.assertFalse(images_path.exists())
+                        audit_path = output / 'image-preparation-001.json'
+                        first_audit = audit_path.read_bytes()
+                        # 在第一个准备进程占用此空输出目录时，进入第二次准备。
+                        with self.assertRaisesRegex(RuntimeError, '占用此输出目录'):
+                            if mode == 'bounded':
+                                self.api.prepare(path, row['instance_id'], output, timeout=5,
+                                                 apt_mirror=self.api.APT_MIRROR)
+                            else:
+                                batch_run.prepare_image(row, legacy, output)
+                        self.assertFalse(images_path.exists())
+                        self.assertEqual(audit_path.read_bytes(), first_audit)
+                    return images[ref]
+
+                with patch.object(self.api, 'wall_deadline', side_effect=lambda _: nullcontext()), \
+                        patch.object(self.api, 'inspect_image', side_effect=inspect), \
+                        patch.object(batch_run, 'inspect_image', side_effect=inspect), redirect_stdout(io.StringIO()):
+                    result = self.api.prepare(path, row['instance_id'], output, timeout=5)
+                self.assertEqual(overlaps, [row['pinned_ref']])
+                self.assertEqual(result['agent_image_id'], owner_id)
+                self.assertEqual(len(list(output.glob('image-preparation-*.json'))), 1)
+                audit = json.loads((output / 'image-preparation-001.json').read_text())
+                self.assertEqual(audit['agent_image_id'], owner_id)
+                saved = json.loads((output / 'images.json').read_text())
+                self.assertEqual(saved['agent']['Id'], owner_id)
+
+    def test_existing_preparation_record_cannot_be_replaced_by_a_different_recipe(self):
+        path, row = registry_fixture(self.root)
+        recipe = self.api.agent_recipe(row, None, self.api.Budget(5), proxy_url='http://127.0.0.1:7890')
+        case = self.root / 'case'
+        case.mkdir()
+        images = case / 'images.json'
+        images.write_text(json.dumps({
+            'pinned_ref': row['pinned_ref'], 'agent_image_tag': self.api.agent_image_tag(row, recipe),
+            'build_recipe': recipe, 'agent': {'Id': 'sha256:' + 'b' * 64},
+        }))
+        recorded = images.read_bytes()
+        with patch.object(self.api, 'inspect_image', side_effect=AssertionError('must not inspect')) as inspect, \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, '准备记录'):
+                self.api.prepare(path, row['instance_id'], case, timeout=5, apt_mirror=self.api.APT_MIRROR)
+        inspect.assert_not_called()
+        self.assertEqual(images.read_bytes(), recorded)
+
+    def test_wrong_recipe_at_immutable_tag_fails_without_building_over_it(self):
+        path, row = registry_fixture(self.root)
+        official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
+                    'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
+        agent = dict(official, Id='sha256:' + 'b' * 64, Config={'Labels': {self.api.RECIPE_LABEL: 'wrong'}})
+        with patch.object(self.api, 'inspect_image', side_effect=[official, agent]), \
+                patch.object(self.api, 'run_build') as build, redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, '配方'):
+                self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5)
+        build.assert_not_called()
 
     def test_sigterm_to_helper_cancels_its_separate_build_group(self):
         log = self.root / 'sigterm-build.log'

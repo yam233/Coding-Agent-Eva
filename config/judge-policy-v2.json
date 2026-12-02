@@ -1,0 +1,7 @@
+{
+  "version": "coding-judge-admission-v2",
+  "candidate_manifest_sha256": "b1e4429f942644bb445560115e6d251aeb113fcdee02674cc9168bba7c5f8460",
+  "candidate_max_requests": 30,
+  "diagnostic_max_requests": 3,
+  "pilot_max_requests": 3
+}

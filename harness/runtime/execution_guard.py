@@ -25,6 +25,10 @@ class ExecutionGuard:
         if kind == 'ActionEvent':
             tool = event.get('tool_name')
             args = event.get('action', {})
+            # SDK 参数验证拒绝会记录 action:null，尚未执行工具；
+            # 不应中断回调，也不能清除此前真实命令的监控状态。
+            if not isinstance(args, dict):
+                return
             if tool != 'terminal':
                 if tool == 'file_editor' and args.get('command') not in ('view', None):
                     self._failed_command, self._failures = None, []

@@ -21,6 +21,10 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
+from harness.common.swebench_artifacts import redact
+from harness.runtime.terminal_policy import validate_terminal_policy, wire_views
+from harness.runtime.usage import BudgetExhausted, BudgetLedger, estimate_request, fingerprint, strict_json
+
 
 def _exception_metadata(error):
     """此函数只允许输出异常类型和符号化的底层错误码。"""
@@ -61,7 +65,7 @@ class ModelRelay:
     RETRY_STATUSES = frozenset((429, 502, 503, 504))
 
     def __init__(self, upstream_base_url, api_key, model_id, output, proxy_url=None,
-                 request_budget_seconds=115, max_attempts=3):
+                 request_budget_seconds=115, max_attempts=3, resource_budget=None, terminal_policy=None, secret_values=()):
         parsed = urlsplit(upstream_base_url)
         production = upstream_base_url.rstrip('/') == 'https://opencode.ai/inference/go/openai/v1'
         local_test = parsed.scheme == 'http' and parsed.hostname in ('127.0.0.1', 'localhost', '::1')
@@ -84,7 +88,17 @@ class ModelRelay:
         self._api_key, self._model = api_key, model_id.removeprefix('openai/')
         self._output, self._proxy = Path(output), proxy_url
         self.budget, self.max_attempts = float(request_budget_seconds), max_attempts
+        self.ledger = (BudgetLedger(resource_budget, model=model_id, output=self._output)
+                       if resource_budget is not None else None)
+        if terminal_policy is not None:
+            validate_terminal_policy(terminal_policy)
+            if self.ledger is None:
+                raise ValueError('有界终端视图需要资源账本')
+        self.terminal_policy = terminal_policy
+        self._view_hashes = set()
+        self._terminal_view_error = None
         self.token = secrets.token_urlsafe(32)
+        self._view_secrets = [api_key, self.token, *secret_values]
         self.base_url = None
         self._lock = threading.Lock()
         self._counts = {'requests': 0, 'attempts': 0, 'succeeded': 0, 'failed': 0, 'rejected': 0}
@@ -117,24 +131,68 @@ class ModelRelay:
                     'network_route': 'explicit_local_proxy' if self._proxy else 'direct',
                     'sdk_retries': 0, 'request_body_preserved': True,
                     'client_scope': 'relay_lifetime', 'keepalive_seconds': self.KEEPALIVE_SECONDS,
-                    'diagnostics_file': 'model-requests.jsonl'}
+                    'diagnostics_file': 'model-requests.jsonl',
+                    **({'terminal_views_recorded': len(self._view_hashes),
+                        'terminal_view_error': self._terminal_view_error} if self.terminal_policy else {})}
 
     @staticmethod
     def _error(status, diagnostic_id):
         return status, json.dumps({'error': {'message': '模型传输请求失败；请检查本地诊断记录',
                                            'diagnostic_id': diagnostic_id}}).encode()
 
+    def _budget_failure(self, diagnostic_id):
+        self._record('budget_exhausted', diagnostic_id=diagnostic_id, reason=self.ledger.exhausted_reason)
+        return 403, json.dumps({'error': {'code': 'budget_exhausted', 'diagnostic_id': diagnostic_id,
+                                          'message': '运行资源预算已耗尽'}}).encode()
+
+    def _save_terminal_views(self, views, attempt_id):
+        for ident, content in views:
+            digest = fingerprint(content)
+            if (ident, digest) in self._view_hashes:
+                continue
+            record = {'version': 'terminal-wire-content-v1', 'tool_call_id': ident, 'attempt_id': attempt_id,
+                      'scope': 'admitted_outbound_request', 'content_sha256_before_redaction': digest,
+                      'content': content}
+            safe = redact(record, self._view_secrets)
+            safe['content_redacted'] = safe['content'] != content
+            try:
+                with (self._output / 'terminal-views.jsonl').open('a', encoding='utf-8') as log:
+                    log.write(json.dumps(safe) + '\n')
+            except OSError as exc:
+                self._terminal_view_error = type(exc).__name__
+                raise
+            self._view_hashes.add((ident, digest))
+
     async def _forward(self, body, headers, diagnostic_id):
         import httpx
 
         retry_errors = (httpx.ConnectError, httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError)
         started = time.monotonic()
+        views = []
+        if self.ledger is not None:
+            try:
+                if self.terminal_policy:
+                    views = wire_views(strict_json(body)['messages'], self.terminal_policy['view_max_utf8_bytes'])
+                input_bound, output_cap = estimate_request(body, self.ledger.config['max_output_tokens'])
+            except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+                self._record('unsupported_budget_request', diagnostic_id=diagnostic_id)
+                return self._error(400, diagnostic_id)
         for attempt in range(1, self.max_attempts + 1):
             before, status, delay = time.monotonic(), None, 0.0
             failure_status = 502
             fields = {'diagnostic_id': diagnostic_id, 'attempt': attempt}
             retryable = False
+            attempt_id = f'{diagnostic_id}.{attempt}'
+            unsettled = False
+            if self.ledger is not None:
+                try:
+                    self.ledger.reserve(input_bound, output_cap, attempt_id, retry=attempt > 1)
+                except BudgetExhausted:
+                    return self._budget_failure(diagnostic_id)
+                unsettled = True
             try:
+                if views and attempt == 1:
+                    self._save_terminal_views(views, attempt_id)
                 remaining = max(0.001, self.budget - (before - started))
                 timeout = httpx.Timeout(remaining, connect=min(10.0, remaining))
                 async with self._client.stream('POST', self.upstream, content=body, headers=headers, timeout=timeout) as response:
@@ -153,6 +211,16 @@ class ModelRelay:
                     self._record('attempt', **fields, upstream_status=status,
                                  elapsed_seconds=round(time.monotonic() - before, 4),
                                  response_bytes=len(data), retryable=retryable)
+                    if self.ledger is not None:
+                        try:
+                            parsed = strict_json(data)
+                        except (ValueError, UnicodeError, RecursionError):
+                            parsed = None
+                        usage = parsed.get('usage') if isinstance(parsed, dict) else None
+                        self.ledger.settle(attempt_id, usage, http_status=status)
+                        unsettled = False
+                        if self.ledger.exhausted_reason:
+                            return self._budget_failure(diagnostic_id)
                     if status == 200:
                         return 200, bytes(data)
                     if not retryable:
@@ -174,6 +242,9 @@ class ModelRelay:
                              elapsed_seconds=round(time.monotonic() - before, 4),
                              exception_chain=_exception_metadata(error), retryable=False)
                 return self._error(502, diagnostic_id)
+            finally:
+                if unsettled:
+                    self.ledger.settle(attempt_id, None, http_status=status)
             if not retryable or attempt == self.max_attempts:
                 return self._error(failure_status, diagnostic_id)
             wait = max(self.BACKOFF_SECONDS[attempt - 1], delay)
@@ -343,6 +414,8 @@ class ModelRelay:
                                keepalive_expiry=self.KEEPALIVE_SECONDS))
         self._output.mkdir(parents=True, exist_ok=True)
         self._log = (self._output / 'model-requests.jsonl').open('x', encoding='utf-8')
+        if self.ledger is not None:
+            (self._output / 'usage-attempts.jsonl').touch(exist_ok=False)
         self._loop = asyncio.new_event_loop()
         self._loop_thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._loop_thread.start()
@@ -394,3 +467,5 @@ class ModelRelay:
         with self._lock:
             self._log.close()
             self._log = None
+        if self.ledger is not None:
+            self.ledger.persist_summary()

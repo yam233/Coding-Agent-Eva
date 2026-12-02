@@ -17,6 +17,10 @@ class JudgeBatchTests(unittest.TestCase):
         self.assertIsNotNone(importlib.util.find_spec('harness.grading.judge.judge_batch'))
         self.api = importlib.import_module('harness.grading.judge.judge_batch')
         self.calls = []
+        # 这些样例有意仅包含实例 ID，用于测试编排行为。
+        admission = patch.object(self.api.policy, 'Admission')
+        admission.start()
+        self.addCleanup(admission.stop)
 
     def fixture(self, root, instance_id, directory=None):
         folder = root / 'runs' / (directory or instance_id)
@@ -29,7 +33,7 @@ class JudgeBatchTests(unittest.TestCase):
         path.write_text(json.dumps(value), encoding='utf-8')
         return path
 
-    def runner(self, run_dir, output, config_path, grade_if_missing=False):
+    def runner(self, run_dir, output, config_path, grade_if_missing=False, **kwargs):
         instance_id = json.loads((Path(run_dir) / 'run.json').read_text())['instance_id']
         self.calls.append((instance_id, Path(output).name, grade_if_missing))
         if instance_id == 'failure':
@@ -77,7 +81,7 @@ class JudgeBatchTests(unittest.TestCase):
             root = Path(td)
             mapping = self.mapping(root, {name: str(self.fixture(root, name))
                                          for name in ('a-success', 'b-timeout', 'c-success')})
-            def runner(run_dir, output, config_path, grade_if_missing=False):
+            def runner(run_dir, output, config_path, grade_if_missing=False, **kwargs):
                 if Path(run_dir).name == 'b-timeout':
                     self.api.judge_run._grade(Path(run_dir), {'status': 'patch_exported', 'config': {}})
                 return self.runner(run_dir, output, config_path, grade_if_missing)

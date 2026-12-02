@@ -1,0 +1,7 @@
+{
+  "version": "judge-comparison-v1",
+  "max_cases": 3,
+  "max_paid_slots": 3,
+  "max_total_tokens": 500000,
+  "concurrency": 1
+}

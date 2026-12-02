@@ -16,6 +16,8 @@
 
 自动评分入口见[LLM Judge与校准](docs/llm-judge.md)：`harness.grading.judge.judge_run`对已有轨迹生成官方硬结果、4维机器候选软分、归因和完整轨迹；`harness.grading.judge.judge_batch`顺序处理已就绪运行；`harness.grading.judge.calibrate_judge`用真实人工gold检查逐维85%一致率与ordinal Alpha。目前尚无正式gold，自动结果未校准，缺证据或无效响应转人工复核。
 
+新付费评分默认限定在固定30条黄金候选；范围外诊断须显式使用 `--purpose diagnostic`，校准后的试运行使用 `--purpose pilot --calibration <校准目录>`。诊断和试运行各自整次操作最多3个付费请求。结果缓存按请求与证据内容校验，命中后重新解析，不算新的实时校准样本；准备与回放保持离线。 可选 `--config config/judge-v2.json` 使用精简提示词与4096输出上限，v1仍为默认。`harness.grading.judge.judge_compare` 对已有轨迹做有界对比，默认只准备；命令与验证边界见[运行预算与 Judge 对照](docs/resource-budget.md)。
+
 ## 小批量黄金标注准备
 
 [30条标注候选](data/processed/gold-candidate-v1/coverage-report.md)从80条回归中筛选，难度9/15/6，覆盖16个已有场景组合和12仓库。30条A轮材料已就绪，其中29条有官方结果、1条保留完整超时轨迹且未判分；运行及补充记录见[30条执行记录](docs/gold30-execution.md)。尚无已导入的人工标注标签，高低分均衡尚未验证。
@@ -49,6 +51,7 @@ harness/                              # 执行、判分、标注、报告都在�
 ├── assets/                           # 标注页 HTML/JS 与不可执行的历史源码快照
 ├── dataset_labels.py                 # 用例打标规则
 ├── batch_run.py                      # 固定30条的串行编排与状态记录
+├── cost_report.py                    # Agent/Judge 用量、费用与 Cost-of-Pass
 └── reporting.py                      # 评分/Judge/校准报告渲染；不计算分数
 config/                               # 数据以外的配置与版本基线
 docs/                                 # 设计、操作说明、历史实验记录
@@ -59,9 +62,15 @@ tests/                                # 离线自动化测试
 
 有界重试、失败诊断和异常停批的新实现见[有界执行说明](docs/reliable-execution.md)。真实批量稳定性仍需运行验证，不能用离线测试代替。
 
-批量执行默认保留任务镜像和构建缓存，运行结束仍清理并核验容器。只有显式指定 `--cleanup-images` 才删除镜像缓存；`--keep-images` 保留为兼容参数。磁盘低于现有12 GiB阈值时停批检查，不自动清缓存。
+批量执行保留任务镜像和构建缓存，运行结束清理并核验容器。旧参数 `--cleanup-images` 与 API 的 `cleanup=True` 在运行前报错；`--keep-images` 保留为兼容参数。新 Agent 镜像按构建配方与实际镜像 ID 校验，规则见[镜像生命周期说明](docs/image-lifecycle-policy.md)。未启用有界存储策略时，磁盘低于12 GiB阈值即停批检查；显式启用 `image-storage-v2` 时，容量准入可以在完整冷归档及所有权核验后释放闲置Docker副本和合格独占构建缓存，完整恢复来源始终保留。
+
+新批次默认采用 [execution-budget-v1](config/execution-budget-v1.json)：Agent 300秒、60轮、单次输出4096 tokens、每 run 累计100万 tokens（含缓存输入）。每次请求及重试先预留预算；用量不明时保留预留额。终端模型视图最多4096个 UTF-8字节，原始 PTY 按上限保存并记录缺口。旧实验绑定原策略与源码哈希，应建立新实验版本使用新策略，不能直接改写后续跑。30条A轮材料已就绪，当前中文展示版沿用原标注身份。
+
+P0/P1 的测试结果、无模型 Docker 探针、历史轨迹离线对照及尚未实测的范围见[验证记录](docs/resource-budget-validation.md)。
 
 此前结构迁移调整了源码组织和报告渲染位置；旧实验绑定原源码哈希，不能直接用新布局续写。此后30条A轮材料已补齐；当前中文展示版保留其原标注身份，详见[中文化说明](docs/chinese-localization.md)。
+
+使用 `.venv/bin/python -m harness.cost_report --experiment <批次目录>` 查看成本 JSON；可追加多个 `--run <运行目录>` 和 `--judge <评分目录>`。Agent 与 Judge 分开统计，相同实验条件下的失败及重试均计入成本；Cost-of-Pass 以官方通过的不同实例数为分母。缺少实际费用或通过数为0时结果为 `null`，缓存/历史复用不算新付费运行。 使用 `--judge-attempts <缓存目录>/attempts` 可纳入未发布或中断的 Judge 费用记录，并与 `--judge` 按请求 ID 去重。默认路径为 `.cache/judge-v2/attempts`；它是费用证据，应与结果一起保留。共享目录包含其全部历史请求，按实验统计时应使用对应的缓存/日志范围。
 
 原始母库作为基准源，不直接修改。当前本地母库文件和目录已移除写权限；
 筛选、打标及其他衍生数据保存到 `data/processed/`。

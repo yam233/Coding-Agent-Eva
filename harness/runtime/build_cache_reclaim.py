@@ -92,8 +92,8 @@ def _images_absent(images, references, budget, query_audit):
 
 
 def _archives(record, images, store, budget):
-    references = ['coding-agent-eval/gold30-'+record['instance_id'].replace('__', '-')+':v1',
-                  record['pinned_ref']]
+    from harness.runtime.image_retention import recorded_agent_reference
+    references = [recorded_agent_reference(record, images), record['pinned_ref']]
     archives, bindings, blob_stamps = {}, {}, {}
     for kind, reference in zip(('agent', 'official'), references):
         archived = verify_archive(reference, store, timeout=budget.remaining())
@@ -158,6 +158,7 @@ def _collect(record, images, metadata, archives, remaining, budget):
     safe_metadata['buildx.build.provenance'] = {'materials': metadata['buildx.build.provenance']['materials']}
     evidence = {'instance_id': record['instance_id'], 'pinned_ref': record['pinned_ref'],
                 'agent_image_id': images['agent']['Id'],
+                'agent_image_tag': archives['agent']['reference'],
                 'archived_agent_id': archives['agent']['identity']['Id'], 'archive_verified': True,
                 'history_inventory_complete': True, 'cache_inventory_complete': True,
                 'known_references': owners, 'build_metadata': safe_metadata, 'build_history': history}
@@ -249,7 +250,8 @@ def reclaim_owned_build_cache(record, images_path, store, output, timeout=180):
             bindings.update({str(images_path): _hash(images_path), str(metadata_path): _hash(metadata_path),
                              str(Path(__file__).resolve()): _hash(Path(__file__).resolve())})
             binding = {'source_files_sha256': bindings, 'pinned_ref': record['pinned_ref'],
-                       'agent_image_id': images['agent']['Id'], 'official_image_id': images['official']['Id'],
+                       'agent_image_id': images['agent']['Id'],
+                'agent_image_tag': archives['agent']['reference'], 'official_image_id': images['official']['Id'],
                        'recorded_ids': recorded}
             if previous is not None:
                 prefix, order, steps = _validate_previous(previous, binding, recorded)

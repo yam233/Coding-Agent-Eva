@@ -23,14 +23,19 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
+from harness.runtime.terminal_evidence import HOOKS, archive_source, check_ready, source_manifest, rejected_terminal_action_ids
+from harness.runtime.terminal_network import isolated_workspace
+from harness.runtime.terminal_policy import validate_terminal_policy
+from harness.runtime.usage import fingerprint, validate_budget
 from harness.runtime.openhands_config import ROOT, read_api_key, select_model
+from harness.runtime.prepare_images import prepared_agent_id, task_image_recipe, verify_recipe_agent
 from harness.runtime.openhands_runtime import ensure_container_removed
 from harness.datasets.prepare_gold import OUTPUT, read_candidates
 from harness.common.swebench_artifacts import agent_input, prediction, redact
 from harness.common.trace_evidence import analyze_trace
 from harness.runtime.execution_guard import ExecutionGuard
 
-RUNNER_VERSION = 'coding-gold-task-runner-v5'
+RUNNER_VERSION = 'coding-gold-task-runner-v6'
 REQUIRED = ('derived_dataset', 'instance_id', 'platform', 'official_image', 'agent_image_tag',
             'agent_binary_sha256', 'max_iterations', 'max_output_tokens', 'request_timeout_seconds',
             'agent_timeout_seconds', 'evaluation_timeout_seconds', 'swebench_version')
@@ -52,13 +57,26 @@ def dump(path, value):
     Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
-def load_task(config_path, output):
+def atomic_dump(path, value):
+    # 运行器拥有此目录。读取方以最终文件名作为
+    # 完成信号，因此只在整个文件关闭后发布。
+    temp = path.with_suffix(path.suffix + '.tmp')
+    try:
+        dump(temp, value)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def load_task(config_path, output, expected_sha256=None):
     config_path, output = Path(config_path).resolve(), Path(output).resolve()
     if output.exists():
         raise FileExistsError('拒绝使用已有运行目录')
     if output.is_relative_to(ROOT / 'data'):
         raise ValueError('运行输出必须位于不可变数据集之外')
     raw = config_path.read_bytes()
+    if expected_sha256 is not None and sha(raw) != expected_sha256:
+        raise ValueError('任务配置与协调进程策略绑定不一致')
     cfg = json.loads(raw)
     if not isinstance(cfg, dict) or any(key not in cfg for key in REQUIRED):
         raise ValueError('任务运行配置不完整')
@@ -81,6 +99,14 @@ def load_task(config_path, output):
     if type(cfg.get('temperature', 0)) not in (int, float) or cfg.get('temperature', 0) != 0:
         raise ValueError('本实验明确将 temperature 固定为零')
     cfg['temperature'] = 0
+    if 'execution_policy_version' in cfg or 'resource_budget' in cfg or 'terminal_policy' in cfg:
+        if cfg.get('execution_policy_version') != 'execution-budget-v1' or cfg.get('model_transport') != 'host-relay-v1':
+            raise ValueError('资源预算需要版本化的主机转发策略')
+        validate_terminal_policy(cfg.get('terminal_policy'))
+        validate_budget(cfg.get('resource_budget'))
+        if (cfg['max_output_tokens'] != cfg['resource_budget']['max_output_tokens']
+                or cfg['max_iterations'] > 60 or cfg['agent_timeout_seconds'] > 300):
+            raise ValueError('Agent 限额超出绑定的资源策略')
     if cfg.get('model_transport') is not None:
         if cfg['model_transport'] != 'host-relay-v1':
             raise ValueError('未知的模型传输方式')
@@ -99,6 +125,16 @@ def load_task(config_path, output):
     sources = {str(config_path): sha(raw), str(OUTPUT / 'manifest.json'): sha((OUTPUT / 'manifest.json').read_bytes())}
     for name, wanted in manifest['files_sha256'].items():
         sources[str(OUTPUT / name)] = wanted
+    recipe = task_image_recipe(cfg)
+    if cfg.get('terminal_policy') and recipe is None:
+        raise ValueError('有界终端策略需要准备好的 Agent 镜像配方')
+    if recipe is not None:
+        prepared_path = config_path.with_name('images.json')
+        if not prepared_path.is_file():
+            raise ValueError('任务配置旁必须有 Agent 镜像准备记录')
+        prepared = prepared_path.read_bytes()
+        cfg['agent_image_id'] = prepared_agent_id(json.loads(prepared), cfg, recipe)
+        sources[str(prepared_path)] = sha(prepared)
     return cfg, agent_input(matches[0]), manifest, sources
 
 
@@ -235,15 +271,63 @@ def archive_outputs(container_id, events, output, secret_values, timeout_seconds
     return result
 
 
+def publish_terminal_source(output, report, manifest):
+    try:
+        atomic_dump(output / 'terminal-source.json', manifest)
+    except OSError as exc:
+        report.setdefault('terminal_evidence_errors', {})['terminal-source.json'] = type(exc).__name__
+
+
+def bind_terminal_evidence(output, report):
+    summary = report.get('model_transport', {}).get('summary', {})
+    errors = dict(report.get('terminal_evidence_errors', {}))
+    if summary.get('terminal_view_error'):
+        errors['terminal-views.jsonl'] = summary['terminal_view_error']
+    receipts = [('terminal-source.json', 'terminal_source_sha256', True),
+                ('terminal-views.jsonl', 'terminal_views_sha256', bool(summary.get('terminal_views_recorded')))]
+    for name, field, required in receipts:
+        try:
+            report[field] = sha((output / name).read_bytes())
+        except FileNotFoundError as exc:
+            if required:
+                errors.setdefault(name, type(exc).__name__)
+        except OSError as exc:
+            errors.setdefault(name, type(exc).__name__)
+    if errors:
+        report.update(status='failed', partial_patch=False, terminal_evidence_errors=errors)
+        if report.get('termination_reason') in (None, 'completed'):
+            report['termination_reason'] = 'terminal_evidence_unavailable'
+
+
 def finish_conversation(conversation, container_id, events, output, secret_values, report):
     """不得让可选的输出复制操作延迟中断清理。"""
     if report.get('deadline_stop'):
+        if report.get('config', {}).get('terminal_policy'):
+            value = source_manifest()
+            value['omissions'] = ['deadline_stopped_container_before_source_export']
+            publish_terminal_source(output, report, value)
         dump(output / 'tool-output-archive.json', {'status': 'skipped', 'files': [],
             'reason': '截止时间已触发容器停止；到期后不再读取工作区或关闭 SDK'})
         return
     stopped = report.get('execution_status') == 'finished' or (
         report.get('partial_patch') is True and can_export_partial(
             report.get('termination_reason'), report.get('execution_status'), events))
+    if report.get('config', {}).get('terminal_policy'):
+        try:
+            source = archive_source(container_id, output, secret_values, stopped)
+            indexed = {(a['action_id'],a['tool_call_id']) for a in source['actions']}
+            rejected = rejected_terminal_action_ids(events)
+            for e in events:
+                if (e.get('kind') == 'ActionEvent' and e.get('tool_name') == 'terminal'
+                        and e.get('id') not in rejected):
+                    pair = (e.get('id'), e.get('tool_call_id'))
+                    if pair not in indexed:
+                        source['complete'] = False
+                        source['omissions'].append({'action_id':pair[0], 'tool_call_id':pair[1],
+                                                   'reason':'no_pty_execution_or_missing_capture'})
+            publish_terminal_source(output, report, redact(source, secret_values))
+        except Exception as exc:
+            report.setdefault('terminal_evidence_errors', {})['terminal-source.json'] = type(exc).__name__
     try:
         if report.get('model_transport') and report.get('status') != 'patch_exported':
             from harness.runtime.failure_evidence import capture_failure
@@ -356,8 +440,9 @@ def stop_deadline_execution(relay, workspace, conversation, container_id, output
         # SDK 1.64.1 的 DockerWorkspace.cleanup 使用没有超时的 docker stop。
         # 即使守护进程未能确认，本次运行也已接管清理。
         # 在 run.json 保留精确 ID；未经验证的清理会停止整个批次。
-        workspace._container_id = None
-        workspace._stop_logs.set()
+        if hasattr(workspace, '_stop_logs'):
+            workspace._container_id = None
+            workspace._stop_logs.set()
         conversation._cleanup_initiated = True
         conversation._cleanup_complete = True
         try:
@@ -434,14 +519,32 @@ def create_conversation(agent, workspace, session, cfg, on_event, report):
     return conversation
 
 
-def execute(config_path, output, model_alias='flash'):
-    cfg, row, manifest, sources = load_task(config_path, output)
+def agent_condition(report):
+    """跨用例策略身份标识；数据集与基础镜像证据保留在 run.json 中。"""
+    cfg = report.get('config', {})
+    recipe = cfg.get('agent_build_recipe', {})
+    common_recipe = {k: v for k, v in recipe.items() if k not in ('official_image', 'sha256', 'build_args')}
+    if 'build_args' in recipe:
+        common_recipe['build_args'] = {k: v for k, v in recipe['build_args'].items() if k != 'TASK_IMAGE'}
+    shared_sources = {k: v for k, v in report.get('source_sha256', {}).items()
+                      if k.startswith(('harness/', 'docker/', 'requirements-')) or k == 'config/openhands.json'}
+    task_specific = {'instance_id', 'official_image', 'agent_image_tag', 'agent_image_id', 'agent_build_recipe'}
+    return {'config': {k: v for k, v in cfg.items() if k not in task_specific},
+            'image_recipe_strategy': common_recipe, 'implementation': shared_sources,
+            **{k: report.get(k) for k in ('runner_version', 'model', 'base_url', 'temperature',
+                                          'request_retries', 'task_prompt_version', 'tools')}}
+
+
+def execute(config_path, output, model_alias='flash', expected_sha256=None):
+    cfg, row, manifest, sources = load_task(config_path, output, expected_sha256)
     config_path, output = Path(config_path).resolve(), Path(output).resolve()
     oh_path = ROOT / 'config/openhands.json'
     oh_raw = oh_path.read_bytes()
     oh = json.loads(oh_raw)
     sources[str(oh_path)] = sha(oh_raw)
     model = select_model(oh, model_alias)
+    if 'resource_budget' in cfg:
+        validate_budget(cfg['resource_budget'], model)
     session = uuid.uuid4()
     output.mkdir(parents=True)
     run_id = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%dT%H%M%S') + '-' + session.hex[:8]
@@ -460,6 +563,19 @@ def execute(config_path, output, model_alias='flash'):
                  (config_path, 'config/task.json'),
                  (ROOT / 'requirements-openhands.lock.txt', 'requirements-openhands.lock.txt'),
                  (ROOT / 'docker/swebench-agent/Dockerfile', 'docker/swebench-agent/Dockerfile')]
+    if 'resource_budget' in cfg:
+        snapshots.append((ROOT / 'harness/runtime/usage.py', 'harness/runtime/usage.py'))
+    if cfg.get('terminal_policy'):
+        for name in ('terminal_policy.py', 'terminal_network.py', 'terminal_evidence.py'):
+            snapshots.append((ROOT / 'harness/runtime' / name, 'harness/runtime/' + name))
+        for path in sorted(HOOKS.glob('*.py')):
+            snapshots.append((path, path.relative_to(ROOT).as_posix()))
+        manifest = source_manifest()
+        manifest['omissions'] = ['source_export_pending_or_interrupted']
+        publish_terminal_source(output, report, manifest)
+    if cfg.get('agent_build_recipe'):
+        snapshots.extend([(config_path.with_name('images.json'), 'config/images.json'),
+                          (ROOT / 'harness/runtime/prepare_images.py', 'harness/runtime/prepare_images.py')])
     if cfg.get('model_transport'):
         for name in ('model_relay.py', 'failure_evidence.py', 'openhands_config.py'):
             snapshots.append((ROOT / 'harness/runtime' / name, 'harness/runtime/' + name))
@@ -482,6 +598,10 @@ def execute(config_path, output, model_alias='flash'):
             return legacy_prompt
         return prepare_task_prompt(row, cfg, report, output)
 
+    report['task_prompt_version'] = 'coding-gold-budget-prompt-v5' if cfg.get('model_transport') else 'coding-gold-task-prompt-v2'
+    report['tools'] = ['terminal', 'file_editor']
+    report['condition'] = agent_condition(report)
+    report['condition_sha256'] = fingerprint(report['condition'])
     counts, recorded = Counter(), []
     guard = ExecutionGuard() if cfg.get('model_transport') else None
     stream = (output / 'events.jsonl').open('w', encoding='utf-8')
@@ -492,12 +612,20 @@ def execute(config_path, output, model_alias='flash'):
     old_key = os.environ.get('OH_SESSION_API_KEYS_0')
     previous_term = None
 
+    phase, phase_start = 'startup', time.monotonic()
+    report['phase_elapsed_seconds'] = {}
+
+    def enter_phase(name):
+        nonlocal phase, phase_start
+        current = time.monotonic()
+        report['phase_elapsed_seconds'][phase] = round(current - phase_start, 4)
+        phase, phase_start = name, current
+
     def checkpoint(stage):
         value = {'run_id': run_id, 'instance_id': row['instance_id'], 'stage': stage,
-                 'container_id': container_id, 'event_counts': dict(counts), 'updated_at': now()}
-        temp = output / 'runtime-state.json.tmp'
-        dump(temp, value)
-        temp.replace(output / 'runtime-state.json')
+                 'container_id': container_id, 'event_counts': dict(counts), 'updated_at': now(),
+                 'condition': report['condition'], 'condition_sha256': report['condition_sha256']}
+        atomic_dump(output / 'runtime-state.json', value)
 
     def cancelled(signum, frame):
         report['termination_reason'] = 'CoordinatorCancellation'
@@ -541,6 +669,21 @@ def execute(config_path, output, model_alias='flash'):
     try:
         previous_term = signal.signal(signal.SIGTERM, cancelled)
         checkpoint('starting')
+        if report.get('terminal_evidence_errors'):
+            raise RuntimeError('无法初始化所需终端证据')
+        image, official = inspect(cfg['agent_image_tag']), inspect(cfg['official_image'])
+        if image['Architecture'] != 'amd64' or official['Architecture'] != 'amd64':
+            raise RuntimeError('官方镜像与 Agent 镜像都必须为 amd64')
+        layers = official['RootFS']['Layers']
+        if image['RootFS']['Layers'][:len(layers)] != layers:
+            raise RuntimeError('Agent 镜像并非基于锁定的官方镜像构建')
+        if cfg.get('agent_build_recipe'):
+            if (official.get('Os') != 'linux'
+                    or official.get('Descriptor', {}).get('digest') != cfg['official_image'].rsplit('@', 1)[-1]):
+                raise ValueError('官方镜像与准备记录的摘要和平台不符')
+            verify_recipe_agent(layers, image, cfg['agent_build_recipe'], cfg['agent_image_id'])
+        report.update(agent_image_id=image['Id'], agent_image_created=image['Created'],
+                      official_base_image_id=official['Id'], litellm_local_model_cost_map=True)
         key = read_api_key(ROOT / oh['api_key_file'])
         secret_values.extend([key, secrets.token_urlsafe(32)])
         os.environ['OH_SESSION_API_KEYS_0'] = secret_values[1]
@@ -553,7 +696,8 @@ def execute(config_path, output, model_alias='flash'):
             relay = ModelRelay(oh['base_url'], key, model, output,
                                proxy_url=cfg.get('model_proxy_url'),
                                request_budget_seconds=cfg['request_total_timeout_seconds'],
-                               max_attempts=cfg['request_max_attempts'])
+                               max_attempts=cfg['request_max_attempts'], resource_budget=cfg.get('resource_budget'),
+                               terminal_policy=cfg.get('terminal_policy'), secret_values=secret_values)
             relay.__enter__()
             relay_started = True
             llm_key, llm_base_url = relay.token, relay.base_url
@@ -566,14 +710,6 @@ def execute(config_path, output, model_alias='flash'):
         report['sdk_version'] = version('openhands-sdk')
         if report['sdk_version'] != oh['sdk_version']:
             raise RuntimeError('SDK 版本与锁定配置不一致')
-        image, official = inspect(cfg['agent_image_tag']), inspect(cfg['official_image'])
-        if image['Architecture'] != 'amd64' or official['Architecture'] != 'amd64':
-            raise RuntimeError('官方镜像和 Agent 镜像都必须为 amd64')
-        layers = official['RootFS']['Layers']
-        if image['RootFS']['Layers'][:len(layers)] != layers:
-            raise RuntimeError('Agent 镜像并非基于锁定的官方镜像构建')
-        report.update(agent_image_id=image['Id'], agent_image_created=image['Created'],
-                      official_base_image_id=official['Id'], litellm_local_model_cost_map=True)
         from openhands.sdk import LLM, Agent, Tool
         from openhands.tools.file_editor import FileEditorTool
         from openhands.tools.terminal import TerminalTool
@@ -581,11 +717,22 @@ def execute(config_path, output, model_alias='flash'):
         if relay_started:
             # 不使用凭据或模型请求；在消耗容器启动时间前先行检查失败。
             report['model_transport']['connection_probe'] = relay.probe_connection(timeout_seconds=8)
-        with DockerWorkspace(server_image=image['Id'], platform=cfg['platform'], working_dir='/testbed',
+        if cfg.get('terminal_policy'):
+            manager = isolated_workspace(image['Id'], relay.base_url, cfg['terminal_policy'], report)
+        else:
+            manager = DockerWorkspace(server_image=image['Id'], platform=cfg['platform'], working_dir='/testbed',
                 volumes=[], forward_env=['OH_SESSION_API_KEYS_0', 'LITELLM_LOCAL_MODEL_COST_MAP'],
-                detach_logs=False, health_check_timeout=60 if relay_started else 300) as workspace:
-            container_id = workspace._container_id
+                detach_logs=False, health_check_timeout=60 if relay_started else 300)
+        with manager as workspace:
+            if cfg.get('terminal_policy'):
+                container_id = report['container_id']
+                llm_base_url = report['terminal_network']['agent_base_url']
+                report['model_transport']['agent_base_url'] = llm_base_url
+                report['terminal_preflight'] = check_ready(container_id, cfg['terminal_policy'])
+            else:
+                container_id = workspace._container_id
             report['container_id'] = container_id
+            enter_phase('preflight')
             checkpoint('container_ready')
             info = workspace.get_server_info()
             report['server_info'] = {k: info.get(k) for k in ('version','sdk_version','tools_version','workspace_version',
@@ -627,6 +774,7 @@ def execute(config_path, output, model_alias='flash'):
                                             output, secret_values, report)
                 previous = signal.signal(signal.SIGALRM, timeout_handler)
                 started_mono = last_event_mono = time.monotonic()
+                enter_phase('agent')
                 phase_active = True
                 report['agent_started_at'] = now()
                 report['pre_agent_elapsed_seconds'] = round(started_mono - runner_started, 4)
@@ -638,6 +786,9 @@ def execute(config_path, output, model_alias='flash'):
                     phase_active = False
                     report.setdefault('agent_elapsed_seconds', round(time.monotonic() - started_mono, 4))
                     signal.alarm(0); signal.signal(signal.SIGALRM, previous)
+                if relay_started and relay.ledger is not None and relay.ledger.exhausted_reason:
+                    raise RuntimeError('运行资源预算已耗尽')
+                enter_phase('patch_export')
                 export_started = time.monotonic()
                 patch_result = workspace.execute_command(f'cd /testbed && git add -N . && git diff --binary {base}', timeout=90)
                 report['patch_export_elapsed_seconds'] = round(time.monotonic() - export_started, 4)
@@ -651,43 +802,55 @@ def execute(config_path, output, model_alias='flash'):
                     'openhands-1.64.1-' + model_alias + '-gold-v1', patch)) + '\n', encoding='utf-8')
                 report.update(patch_sha256=sha(patch.encode()), patch_bytes=len(patch.encode()), status='patch_exported')
             finally:
+                enter_phase('archive_and_cleanup')
                 finish_conversation(conversation, container_id, recorded, output, secret_values, report)
     except Exception as exc:
         report['status'] = 'failed'
         report['error'] = redact({'type': type(exc).__name__, 'message': str(exc)}, secret_values)
     finally:
-        if relay_started:
-            try:
-                relay.__exit__(None, None, None)
-                report['model_transport']['summary'] = relay.summary()
-            except Exception as exc:
-                report['status'] = 'failed'
-                report['relay_shutdown_error'] = type(exc).__name__
-        if container_id and not report.get('deadline_stop'):
-            try:
-                ensure_container_removed(container_id)
-                report['container_cleanup'] = 'passed'
-            except Exception as exc:
-                report['status'] = 'failed'; report['container_cleanup'] = type(exc).__name__
-        if old_key is None:
-            os.environ.pop('OH_SESSION_API_KEYS_0', None)
-        else:
-            os.environ['OH_SESSION_API_KEYS_0'] = old_key
-        stream.close()
-        if previous_term is not None:
-            signal.signal(signal.SIGTERM, previous_term)
-        report['event_counts'] = dict(counts)
-        report['finished_at'] = now()
-        report['runner_elapsed_seconds'] = round(time.monotonic() - runner_started, 4)
-        if 'agent_elapsed_seconds' in report:
-            report['post_agent_elapsed_seconds'] = round(max(0, report['runner_elapsed_seconds'] -
-                report['pre_agent_elapsed_seconds'] - report['agent_elapsed_seconds']), 4)
-        report['trace_integrity'] = analyze_trace(recorded, dict(counts))['integrity']
-        changed = [p for p, wanted in sources.items() if not Path(p).is_file() or sha(Path(p).read_bytes()) != wanted]
-        if changed:
-            report['status'] = 'failed'; report['source_change_detected'] = changed
-        dump(output / 'run.json', redact(report, secret_values))
-        checkpoint('finalized')
+        try:
+            if relay_started:
+                try:
+                    relay.__exit__(None, None, None)
+                    report['model_transport']['summary'] = relay.summary()
+                    if relay.ledger is not None:
+                        report['usage_summary_file'] = 'usage-summary.json'
+                        report['usage_summary_sha256'] = sha((output / 'usage-summary.json').read_bytes())
+                        if relay.ledger.exhausted_reason:
+                            report.update(status='failed', partial_patch=False, termination_reason='budget_exhausted',
+                                          budget_exhausted_reason=relay.ledger.exhausted_reason)
+                except Exception as exc:
+                    report['status'] = 'failed'
+                    report['relay_shutdown_error'] = type(exc).__name__
+            if cfg.get('terminal_policy'):
+                bind_terminal_evidence(output, report)
+        finally:
+            if container_id and not report.get('deadline_stop'):
+                try:
+                    ensure_container_removed(container_id)
+                    report['container_cleanup'] = 'passed'
+                except Exception as exc:
+                    report['status'] = 'failed'; report['container_cleanup'] = type(exc).__name__
+            if old_key is None:
+                os.environ.pop('OH_SESSION_API_KEYS_0', None)
+            else:
+                os.environ['OH_SESSION_API_KEYS_0'] = old_key
+            stream.close()
+            if previous_term is not None:
+                signal.signal(signal.SIGTERM, previous_term)
+            report['event_counts'] = dict(counts)
+            enter_phase('finalized')
+            report['finished_at'] = now()
+            report['runner_elapsed_seconds'] = round(time.monotonic() - runner_started, 4)
+            if 'agent_elapsed_seconds' in report:
+                report['post_agent_elapsed_seconds'] = round(max(0, report['runner_elapsed_seconds'] -
+                    report['pre_agent_elapsed_seconds'] - report['agent_elapsed_seconds']), 4)
+            report['trace_integrity'] = analyze_trace(recorded, dict(counts))['integrity']
+            changed = [p for p, wanted in sources.items() if not Path(p).is_file() or sha(Path(p).read_bytes()) != wanted]
+            if changed:
+                report['status'] = 'failed'; report['source_change_detected'] = changed
+            atomic_dump(output / 'run.json', redact(report, secret_values))
+            checkpoint('finalized')
     return report
 
 
@@ -702,10 +865,11 @@ def execution_deadline_reason(started, last_event, current, cfg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True, type=Path)
+    parser.add_argument('--config-sha256', help='由有界批次协调进程提供的任务配置哈希')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--model', choices=('flash', 'pro'), default='flash')
     args = parser.parse_args()
-    report = execute(args.config, args.output, args.model)
+    report = execute(args.config, args.output, args.model, args.config_sha256)
     print(json.dumps({'output': str(args.output), 'run_id': report['run_id'], 'instance_id': report['instance_id'],
                       'status': report['status'], 'partial_patch': report['partial_patch'],
                       'event_counts': report['event_counts']}, ensure_ascii=False))

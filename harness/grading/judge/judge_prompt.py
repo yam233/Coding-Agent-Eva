@@ -8,11 +8,16 @@ import hashlib
 import json
 import re
 
+from harness.grading.judge.judge_client import JudgeInputLimit
 from harness.grading.coding_rubric import DIMENSIONS, score_review
 from harness.common.paths import ROOT
+from harness.grading.score_run import digest, object_digest
+from harness.runtime.usage import fingerprint
+from harness.runtime.terminal_policy import validate_terminal_policy, wire_views
+from harness.runtime.terminal_evidence import rejected_terminal_action_ids
 from harness.common.trace_evidence import KNOWN_KINDS, analyze_trace
 
-PROMPT_VERSION = 'coding-judge-prompt-v2'
+PROMPT_VERSION = 'coding-judge-prompt-v3-zh'
 PROJECTION_REVISION = 'observable-projection-v2-sdk-validation-rejections'
 EXAMPLES_PATH = ROOT / 'config/judge-examples-v2-zh.json'
 PROMPT_TEXT = '''你是Coding Agent可观察过程的评审者。只按下列Rubric与实际证据评分。
@@ -67,6 +72,98 @@ _INTERRUPTED_STATES = {'failed', 'error', 'interrupted', 'cancelled', 'canceled'
 _INTERRUPTED_REASONS = _INTERRUPTED_STATES | {'maxiterationsreached', 'timeouterror',
     'cancellederror', 'keyboardinterrupt', 'budget_exhausted', 'max_iterations_reached',
     'llmcontextwindowexceedederror', 'llmoutoftokenserror'}
+
+
+PROJECTION_VERSION = 'observable-v1-terminal-wire-content-v1'
+
+
+def prompt_digest():
+    return object_digest({'prompt_version': PROMPT_VERSION, 'prompt': PROMPT_TEXT,
+                          'examples_sha256': digest(EXAMPLES_PATH)})
+
+
+def terminal_evidence(folder, metadata, events, sources):
+    policy = metadata.get('config', {}).get('terminal_policy')
+    if policy is None:
+        return None, {}
+    validate_terminal_policy(policy)
+    issues, hashes = [], {}
+
+    def bound(name, wanted):
+        path = folder / name
+        if not path.resolve().is_relative_to(folder) or path.is_symlink():
+            raise ValueError('终端证据路径不安全')
+        raw = path.read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if wanted != actual:
+            raise ValueError('终端证据校验值不匹配')
+        sources[str(path)] = hashes[name] = actual
+        return raw
+
+    source = json.loads(bound('terminal-source.json', metadata.get('terminal_source_sha256')))
+    if source.get('version') != policy['version']:
+        raise ValueError('不支持的终端来源')
+    if source.get('complete') is not True or source.get('omissions') != [] or metadata.get('terminal_evidence_errors'):
+        issues.append('incomplete_terminal_source')
+    panes = {}
+    for pane in source['panes']:
+        name = pane['pane']
+        if not re.fullmatch(r'pane-[0-9]{4}', name) or name in panes:
+            raise ValueError('终端 pane 标识无效')
+        path = 'terminal-source/' + name + '.pty'
+        if pane['path'] != path:
+            raise ValueError('终端 pane 路径无效')
+        raw = bound(path, pane['sha256'])
+        if len(raw) != pane['stored_bytes'] or pane.get('omitted_bytes') != 0 or pane.get('source_complete') is not True:
+            issues.append('incomplete_terminal_pane:' + name)
+        panes[name] = {'pane': name, 'path': path, 'sha256': hashes[path], 'stored_bytes': len(raw),
+                       'omitted_bytes': pane.get('omitted_bytes'), 'source_complete': pane.get('source_complete')}
+    rejected_ids = rejected_terminal_action_ids(events)
+    terminal_actions = [(e.get('id'), e.get('tool_call_id')) for e in events
+                        if e.get('kind') == 'ActionEvent' and e.get('tool_name') == 'terminal']
+    # SDK 参数校验拒绝没有执行终端命令，因此不要求 PTY 或 ObservationEvent。
+    # 只有完整轨迹通过严格绑定检查的拒绝项才可豁免；真实动作仍须逐项匹配。
+    actions = [(action_id, call) for action_id, call in terminal_actions if action_id not in rejected_ids]
+    rejected_calls = {call for action_id, call in terminal_actions if action_id in rejected_ids}
+    observations = [(e.get('action_id'), e.get('tool_call_id')) for e in events
+                    if e.get('kind') == 'ObservationEvent' and e.get('tool_name') == 'terminal']
+    joins = [(a['action_id'], a['tool_call_id']) for a in source['actions'] if a['pane'] in panes]
+    if (sorted(actions) != sorted(observations) or sorted(actions) != sorted(joins)
+            or len(joins) != len(source['actions'])
+            or len({call for _, call in terminal_actions}) != len(terminal_actions)):
+        issues.append('unmatched_terminal_action_or_observation')
+    views = []
+    if 'terminal_views_sha256' in metadata or (folder / 'terminal-views.jsonl').exists():
+        raw = bound('terminal-views.jsonl', metadata.get('terminal_views_sha256'))
+        for line in raw.splitlines():
+            view = json.loads(line)
+            call, content = view['tool_call_id'], view['content']
+            if (view.get('version') != 'terminal-wire-content-v1' or view.get('scope') != 'admitted_outbound_request'
+                    or not isinstance(call, str) or not isinstance(view.get('attempt_id'), str)
+                    or type(view.get('content_redacted')) is not bool
+                    or not re.fullmatch('[0-9a-f]{64}', view['content_sha256_before_redaction'])):
+                raise ValueError('终端准入记录无效')
+            wire_views([{'role': 'assistant', 'tool_calls': [{'id': call, 'function': {'name': 'terminal'}}]},
+                        {'role': 'tool', 'tool_call_id': call, 'content': content}], policy['view_max_utf8_bytes'])
+            if not view['content_redacted'] and fingerprint(content) != view['content_sha256_before_redaction']:
+                raise ValueError('终端内容校验值不匹配')
+            text_parts = [content] if isinstance(content, str) else [p['text'] for p in content]
+            if any(marker in text.lower() for text in text_parts for marker in
+                   ('[terminal view: omitted', '<response clipped>', '[output truncated]')):
+                issues.append('clipped_terminal_view:' + call)
+            if view['content_redacted']:
+                issues.append('redacted_terminal_view:' + call)
+            views.append({key: view[key] for key in ('tool_call_id', 'scope', 'attempt_id', 'content',
+                                                      'content_redacted', 'content_sha256_before_redaction')})
+    view_calls = [v['tool_call_id'] for v in views]
+    # 合法拒绝可能作为工具错误消息进入后续请求；保留该可见内容，但不要求必然发送。
+    if (sorted(call for call in view_calls if call not in rejected_calls) != sorted(call for _, call in actions)
+            or any(view_calls.count(call) > 1 for call in rejected_calls)):
+        issues.append('missing_unmatched_or_multiple_terminal_views')
+    return {'issues': issues, 'admitted_views': views, 'panes': list(panes.values()),
+            'actions': [{k: a[k] for k in ('pane', 'action_id', 'tool_call_id')} for a in source['actions']],
+            'source_scope': '每个 pane 的合并 PTY；仅提供 pane 关联',
+            'view_scope': '已获准的出站工具内容；尚未确认送达'}, hashes
 
 
 def _json(value):
@@ -131,16 +228,26 @@ def _output_gaps(event):
     return []
 
 
-def _project(events):
+def _project(events, terminal=None):
     trace = analyze_trace(events)
     omissions, projected = [], []
     issues = list(trace['integrity']['issues'])
+    if terminal:
+        issues.extend(terminal['issues'])
     for n, event in enumerate(events):
         kind = event.get('kind')
         path = f'/events/{n}'
         visible = {key: deepcopy(event[key]) for key in _META if key in event}
         fields = _FIELDS.get(kind, ())
-        issues.extend(_output_gaps(event))
+        bounded_observation = (terminal is not None and kind == 'ObservationEvent'
+                               and event.get('tool_name') == 'terminal')
+        if bounded_observation:
+            # 保留原生事件类型，以复现结构完整性。其载荷在传输前
+            # 已由 SDK 渲染，不能视为模型可见内容。
+            visible['observation'] = {'kind': 'TerminalObservation'}
+            fields = tuple(key for key in fields if key != 'observation')
+        else:
+            issues.extend(_output_gaps(event))
         if event.get('extended_content'):
             issues.append(f'unprojected_extended_content:{event.get("id")}')
         if kind == 'MessageEvent':
@@ -176,7 +283,7 @@ def _project(events):
     return {'projection_revision': PROJECTION_REVISION,
             'events': projected, 'source_event_count': len(events), 'projected_event_count': len(projected),
             'needs_review': bool(issues), 'issues': list(dict.fromkeys(issues)),
-            'note': '按顺序生成的可观察投影，并非原始原生事件。排除项均有记录，禁止静默截断。'}, omissions
+            'note': '按顺序生成的可观察投影，并非原始原生事件。排除项均有记录，禁止静默截断。'}, sorted(omissions, key=lambda row: (row['path'], row['reason']))
 
 
 def _keys(value, expected, label):
@@ -254,7 +361,7 @@ def _projection_gap(projection, trace):
     if (observed != expected or projection.get('source_event_count') != len(events)
             or projection.get('projected_event_count') != len(events)):
         raise ValueError('投影事件标识或顺序与轨迹证据不一致')
-    replay, _ = _project(events)
+    replay, _ = _project(events, projection.get('terminal_evidence'))
     if replay['needs_review'] and not projection['needs_review']:
         raise ValueError('投影隐瞒了可观察证据缺口')
     return projection['needs_review'] or replay['needs_review']
@@ -343,13 +450,13 @@ def _examples(rubric):
     return payload['examples']
 
 
-def build_request(issue, events, identity, hard, rubric, *, run_evidence, max_input_bytes=240000):
+def build_request(issue, events, identity, hard, rubric, *, run_evidence, max_input_bytes=240000, terminal=None):
     """构建完整的可观察消息，超限时失败，不截断内容。"""
     if not _text(issue) or not isinstance(identity, dict) or not isinstance(run_evidence, dict):
         raise ValueError('Judge 输入必须提供 issue 文本、运行标识和运行证据')
     if type(max_input_bytes) is not int or max_input_bytes <= 0:
         raise ValueError('Judge 上下文字节上限必须为正数')
-    projection, omissions = _project(events)
+    projection, omissions = _project(events, terminal)
     examples = _examples(rubric)
     messages = [{'role': 'system', 'content': PROMPT_TEXT + '\nRubric:\n' + _json(rubric)}]
     for example in examples:
@@ -363,10 +470,13 @@ def build_request(issue, events, identity, hard, rubric, *, run_evidence, max_in
     data = {'task': {'instance_id': identity.get('instance_id'), 'problem_statement': issue},
             'events': projection['events'], 'trace_gaps': projection['issues'],
             'sources': _sources(run_evidence, hard)}
+    if terminal is not None:
+        data['terminal_evidence'] = terminal
+        projection['terminal_evidence'] = terminal
     messages.append({'role': 'user', 'content': _json(data)})
     encoded = _json(messages).encode('utf-8')
     if len(encoded) > max_input_bytes:
-        raise ValueError(f'context_limit: {len(encoded)} 输入字节超过上限 {max_input_bytes}；未截断内容')
+        raise JudgeInputLimit(len(encoded), max_input_bytes, issues=projection['issues'])
     return {'messages': messages, 'input_sha256': hashlib.sha256(encoded).hexdigest(),
             'projection': projection, 'omissions': omissions,
             'example_ids': [e['id'] for e in examples], 'example_instance_ids': [],

@@ -71,3 +71,17 @@ class ExecutionGuardTests(unittest.TestCase):
         guard.observe(first)
         self.assertIsNone(guard.violation)
 
+    def test_validation_rejection_preserves_pending_command_monitoring(self):
+        for tool in ('terminal', 'file_editor'):
+            with self.subTest(tool=tool):
+                guard = self.guard()
+                guard.observe(action('running', 'pytest tests.py'))
+                guard.observe(observation('running', -1))
+                guard.observe({'kind': 'ActionEvent', 'id': 'rejected',
+                               'tool_name': tool, 'action': None})
+                guard.observe({'kind': 'AgentErrorEvent', 'id': 'rejection-error',
+                               'parent_id': 'rejected', 'tool_name': tool})
+                self.assertIsNone(guard.violation)
+                guard.observe(action('again', 'pytest tests.py'))
+                self.assertEqual(guard.violation['reason'], 'RepeatedUnfinishedCommand')
+                self.assertEqual(guard.violation['event_ids'], ['running', 'o-running', 'again'])

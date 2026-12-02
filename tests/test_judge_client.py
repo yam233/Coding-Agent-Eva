@@ -59,7 +59,8 @@ class JudgeClientTests(unittest.TestCase):
         self.assertEqual(request.get_header('User-agent'), 'coding-agent-eval-harness/0.1 Judge/1')
         self.assertRegex(request.get_header('X-opencode-session') or '', r'^judge-[0-9a-f]{64}$')
         self.assertEqual(sent['timeout'], 120)
-        self.assertEqual(result, {'content': '{"ok": true}', 'model': 'provider-actual-model',
+        self.assertEqual(result.pop('usage_normalized')['total_tokens'], 120)
+        self.assertEqual(result, {'finish_reason': 'stop', 'content': '{"ok": true}', 'model': 'provider-actual-model',
                                   'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120}})
         self.assertNotIn('test-secret-not-real', json.dumps(result))
 
@@ -102,6 +103,18 @@ class JudgeClientTests(unittest.TestCase):
                     self.assertEqual(getattr(caught.exception, 'status_code', None), 429)
                     self.assertEqual(getattr(caught.exception, 'reason', None), 'http_error')
 
+    def test_http_error_keeps_safe_usage_and_duplicate_response_cannot_be_scored(self):
+        error = HTTPError('https://provider.test', 429, 'private', {}, io.BytesIO(json.dumps({
+            'error': {'message': 'should never be stored'}, 'usage': {'prompt_tokens': 2, 'completion_tokens': 3,
+            'opencode': {'allowance': 0.02, 'billing_source': 'go'}, 'reasoning_content': 'private'}}).encode()))
+        with self.assertRaises(self.api.JudgeClientError) as caught:
+            self.call(error)
+        self.assertEqual(caught.exception.receipt['usage_normalized']['allowance_usd'], .02)
+        self.assertNotIn('private', json.dumps(caught.exception.receipt))
+        raw = response().read().replace(b'"prompt_tokens": 100', b'"prompt_tokens": 1, "prompt_tokens": 100')
+        with self.assertRaises(RuntimeError):
+            self.call(FakeResponse(raw))
+
     def test_redirect_handler_refuses_to_forward_authorization(self):
         handler = self.api.NoRedirect()
         with self.assertRaises(HTTPError):
@@ -135,7 +148,7 @@ class JudgeClientTests(unittest.TestCase):
         payload = response(choices=[{'finish_reason': 'stop', 'message': {
             'content': '{}', 'reasoning_content': 'private reasoning not returned'}}])
         result, _ = self.call(payload)
-        self.assertEqual(set(result), {'content', 'model', 'usage'})
+        self.assertEqual(set(result), {'content', 'model', 'finish_reason', 'usage', 'usage_normalized'})
         self.assertNotIn('private reasoning', json.dumps(result))
 
     def test_provider_cannot_echo_credential_into_saved_output(self):

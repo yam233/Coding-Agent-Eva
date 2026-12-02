@@ -91,7 +91,10 @@ def qualifying_cache_ids(recorded_ids, cache_records, build_evidence, history_en
             or metadata.get('containerimage.digest') != image_id
             or not isinstance(descriptor, dict) or descriptor.get('digest') != image_id):
         return refuse('image_identity_unbound')
-    tag = 'coding-agent-eval/gold30-' + instance.replace('__', '-') + ':v1'
+    repository_tag = 'coding-agent-eval/gold30-' + instance.lower().replace('__', '-')
+    tag = build_evidence.get('agent_image_tag', repository_tag + ':v1')
+    if not isinstance(tag, str) or not re.fullmatch(re.escape(repository_tag) + r':(?:v1|recipe-[0-9a-f]{64})', tag):
+        return refuse('build_identity_unbound')
     name = metadata.get('image.name', '')
     full_ref = metadata.get('buildx.build.ref')
     if (not isinstance(name, str) or name.removeprefix('docker.io/') != tag

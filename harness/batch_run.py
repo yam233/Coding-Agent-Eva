@@ -21,6 +21,11 @@ from zoneinfo import ZoneInfo
 from harness.grading.hard_grade import load_hard_grade
 from harness.common.paths import ROOT
 from harness.datasets.prepare_gold import OUTPUT, read_candidates
+from harness.runtime import prepare_images
+from harness.runtime.terminal_policy import validate_terminal_policy
+from harness.runtime.usage import validate_budget
+
+DEFAULT_POLICY = ROOT / 'config/execution-budget-v1.json'
 
 
 def now():
@@ -89,11 +94,15 @@ def verify_agent_environment(binding):
             raise RuntimeError('Agent 环境来源在执行期间发生变化')
 
 
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False, indent=2) + '\n'
+
+
 def dump(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + '.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    temp.write_text(json_text(value), encoding='utf-8')
     temp.replace(path)
 
 
@@ -117,12 +126,12 @@ def load_registry(path):
     return [index[row['instance_id']] for row in rows]
 
 
-def task_config(record):
-    provenance = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())
+def task_config(record, *, apt_mirror=None, image_proxy=None):
+    recipe = prepare_images.agent_recipe(record, apt_mirror, prepare_images.Budget(60), proxy_url=image_proxy)
     return {'derived_dataset': 'data/processed/gold-candidate-v1', 'instance_id': record['instance_id'],
-            'platform': 'linux/amd64', 'official_image': record['pinned_ref'],
-            'agent_image_tag': 'coding-agent-eval/gold30-' + record['instance_id'].replace('__', '-') + ':v1',
-            'agent_binary_sha256': provenance['binary_sha256'], 'temperature': 0,
+            'platform': recipe['platform'], 'official_image': record['pinned_ref'],
+            'agent_image_tag': prepare_images.agent_image_tag(record, recipe), 'agent_build_recipe': recipe,
+            'agent_binary_sha256': recipe['binary_sha256'], 'temperature': 0,
             'max_iterations': 60, 'max_output_tokens': 4096, 'request_timeout_seconds': 120,
             'agent_timeout_seconds': 1200, 'evaluation_timeout_seconds': 1800, 'swebench_version': '4.1.0'}
 
@@ -133,15 +142,20 @@ def load_execution_policy(path):
     value = json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError('执行策略结构不符合预期')
-    five_minutes = value.get('version') == 'gold30-execution-policy-v2'
+    bounded = value.get('version') == 'execution-budget-v1'
+    five_minutes = bounded or value.get('version') == 'gold30-execution-policy-v2'
     limits = {'model_request_max_attempts': 3, 'model_request_budget_seconds': 115,
               'agent_timeout_seconds': 300 if five_minutes else 600, 'idle_timeout_seconds': 300,
               'image_prepare_timeout_seconds': 600, 'evaluation_timeout_seconds': 600}
     fields = {*limits, 'version', 'proxy_url', 'first_instances'}
     if five_minutes:
         fields.add('apt_mirror')
+    if bounded:
+        fields.update(('resource_budget', 'terminal_policy'))
+        validate_terminal_policy(value.get('terminal_policy'))
+        validate_budget(value.get('resource_budget'))
     if (set(value) != fields
-            or value.get('version') not in ('gold30-execution-policy-v1', 'gold30-execution-policy-v2')):
+            or value.get('version') not in ('gold30-execution-policy-v1', 'gold30-execution-policy-v2', 'execution-budget-v1')):
         raise ValueError('执行策略结构不符合预期')
     if five_minutes:
         from harness.runtime.prepare_images import APT_MIRRORS
@@ -161,6 +175,9 @@ def load_execution_policy(path):
 
 
 def apply_execution_policy(cfg, policy):
+    if policy['version'] == 'execution-budget-v1':
+        cfg = dict(cfg, execution_policy_version=policy['version'], resource_budget=policy['resource_budget'],
+                   terminal_policy=policy['terminal_policy'])
     return dict(cfg, model_transport='host-relay-v1', model_proxy_url=policy['proxy_url'],
                 request_max_attempts=policy['model_request_max_attempts'],
                 request_total_timeout_seconds=policy['model_request_budget_seconds'],
@@ -278,18 +295,8 @@ def has_recorded_run(folder):
     return (Path(folder) / 'run.json').is_file()
 
 
-def new_cache_ids(before, after):
-    return sorted(r['ID'] for r in after if r['ID'] not in before and r.get('Reclaimable') is True)
-
-
-def cache_records():
-    text = subprocess.check_output(['docker', 'buildx', 'du', '--format', 'json'], text=True, timeout=60)
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
-
-
 def inspect_image(ref):
-    p = subprocess.run(['docker', 'image', 'inspect', ref], capture_output=True, text=True, timeout=60)
-    return json.loads(p.stdout)[0] if p.returncode == 0 else None
+    return prepare_images.inspect_image(ref, prepare_images.Budget(60))
 
 
 def verify_grader_cleanup(run):
@@ -339,33 +346,34 @@ def bounded_command(args, log, timeout, env=None):
 
 
 def prepare_image(record, cfg, case):
-    image_record = case / 'images.json'
-    old = json.loads(image_record.read_text()) if image_record.exists() else {}
-    if inspect_image(cfg['official_image']) is None:
-        code = command(['docker', 'pull', '--platform', 'linux/amd64', cfg['official_image']], case / 'pull.log', 1800)
-        if code:
-            raise RuntimeError('官方镜像拉取失败')
-    official = inspect_image(cfg['official_image'])
-    if official is None or official['Architecture'] != 'amd64':
-        raise ValueError('需要锁定的 AMD64 官方镜像')
-    agent = inspect_image(cfg['agent_image_tag'])
-    if agent is None:
-        before = {r['ID'] for r in cache_records()}
-        code = command(['docker', 'build', '--platform', 'linux/amd64', '--build-context',
-                        'agent=.cache/agent-binary-context', '--build-arg', 'TASK_IMAGE=' + cfg['official_image'],
-                        '--metadata-file', str(case / 'build-metadata.json'), '-t', cfg['agent_image_tag'],
-                        'docker/swebench-agent'], case / 'build.log', 1800)
-        after = cache_records()
-        old['created_cache_ids'] = sorted(set(old.get('created_cache_ids', [])) | set(new_cache_ids(before, after)))
-        dump(image_record, old)
-        if code:
-            raise RuntimeError('Agent 镜像构建失败')
-        agent = inspect_image(cfg['agent_image_tag'])
-    if agent is None or agent['RootFS']['Layers'][:len(official['RootFS']['Layers'])] != official['RootFS']['Layers']:
-        raise ValueError('衍生 Agent 镜像并非在锁定的官方镜像上扩展构建')
-    old.update(official=official, agent=agent, pinned_ref=record['pinned_ref'])
-    dump(image_record, old)
-
+    budget = prepare_images.Budget(1800)
+    recipe = prepare_images.agent_recipe(record, None, budget)
+    if prepare_images.task_image_recipe(cfg) != recipe:
+        raise ValueError('任务配置与请求的 Agent 镜像配方不一致')
+    with prepare_images.image_output_lock(case) as case:
+        image_record = case / 'images.json'
+        agent_tag = cfg['agent_image_tag']
+        expected_id = (prepare_images.prepared_agent_id(json.loads(image_record.read_text()), cfg, recipe)
+                       if image_record.exists() else None)
+        official = inspect_image(cfg['official_image'])
+        if official is None:
+            code = command(['docker', 'pull', '--platform', cfg['platform'], cfg['official_image']], case / 'pull.log', 1800)
+            if code:
+                raise RuntimeError('官方镜像拉取失败')
+            official = inspect_image(cfg['official_image'])
+        base_layers = prepare_images.verify_official(record, official)
+        with prepare_images.agent_build_lock(recipe):
+            agent = inspect_image(agent_tag)
+            if agent is None and expected_id is None:
+                args = prepare_images.agent_build_command(recipe, agent_tag, case / 'build-metadata.json', budget)
+                if command(args, case / 'build.log', 1800):
+                    raise RuntimeError('Agent 镜像构建失败')
+                agent = inspect_image(agent_tag)
+            prepare_images.verify_recipe_agent(base_layers, agent, recipe, expected_id)
+        if expected_id is None:
+            dump(image_record, {'pinned_ref': record['pinned_ref'], 'official': prepare_images.image_summary(official),
+                                'agent': prepare_images.image_summary(agent), 'agent_image_tag': agent_tag,
+                                'build_recipe': recipe})
 
 def cleanup_images(record, cfg, case, deadline_seconds=None):
     """仅移除精确的任务专属引用和新记录的构建缓存 ID。"""
@@ -410,17 +418,23 @@ def cleanup_images(record, cfg, case, deadline_seconds=None):
     dump(case / 'cleanup.json', {'finished_at': now(), 'outcomes': outcomes})
 
 
+def new_cache_ids(before, after):
+    return sorted(row['ID'] for row in after if row['ID'] not in before and row.get('Reclaimable') is True)
+
+
 def validate_case_limits(limit, max_new_cases):
     for name, value in (('limit', limit), ('max_new_cases', max_new_cases)):
-        if value is not None and (type(value) is not int or value <= 0):
-            raise ValueError(name + ' 必须为正整数或 None')
+        if value is not None and (type(value) is not int or value < (0 if name == 'limit' else 1)):
+            raise ValueError(name + (' 必须为非负整数或 None' if name == 'limit' else ' 必须为正整数或 None'))
 
 
 def build(registry_path, output, model='flash', limit=None, cleanup=False, agent_environment=None,
           execution_policy=None, seed_run_map=None, max_new_cases=None, continue_on_agent_timeout=False,
           stream_image_import=False, storage_policy=None):
     validate_case_limits(limit, max_new_cases)
-    if storage_policy is not None and (execution_policy is None or cleanup):
+    if cleanup:
+        raise ValueError('镜像清理与运行时镜像保留策略不兼容；存储回收须使用归档策略')
+    if storage_policy is not None and execution_policy is None:
         raise ValueError('镜像存储策略要求有时限的执行，且不能使用破坏性清理模式')
     if type(continue_on_agent_timeout) is not bool or (continue_on_agent_timeout and execution_policy is None):
         raise ValueError('Agent 超时后继续运行需要明确的执行策略')
@@ -429,8 +443,7 @@ def build(registry_path, output, model='flash', limit=None, cleanup=False, agent
     if seed_run_map is not None and execution_policy is None:
         raise ValueError('历史结果复用需要明确的执行策略')
     if execution_policy is None:
-        return _build(registry_path, output, model, limit, cleanup, agent_environment,
-                      max_new_cases=max_new_cases)
+        execution_policy = DEFAULT_POLICY
     from harness.runtime.image_retention import storage_lock
     with execution_lock(output), storage_lock(storage_policy):
         return _build(registry_path, output, model, limit, cleanup, agent_environment,
@@ -442,6 +455,8 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
            execution_policy=None, seed_run_map=None, max_new_cases=None, continue_on_agent_timeout=False,
            stream_image_import=False, storage_policy=None):
     validate_case_limits(limit, max_new_cases)
+    if execution_policy is None and (continue_on_agent_timeout or stream_image_import or storage_policy is not None):
+        raise ValueError('超时继续、流式导入和存储策略需要有界执行策略')
     registry_path, output = Path(registry_path).resolve(), Path(output).resolve()
     if output.is_relative_to(ROOT / 'data'):
         raise ValueError('实验输出必须位于数据集目录之外')
@@ -461,10 +476,11 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
     baseline = {'version': 'coding-gold30-execution-v1', 'registry_path': str(registry_path),
                 'registry_sha256': digest(registry_path), 'candidate_manifest_sha256': digest(OUTPUT / 'manifest.json'),
                 'model_alias': model, 'temperature': 0, 'num_instances': 30,
-                'image_retention': 'cleanup_after_task' if cleanup else 'keep',
+                'image_retention': 'keep',
                 'source_files_sha256': {str(ROOT / p): digest(ROOT / p) for p in (
                     'harness/batch_run.py', 'harness/runtime/run_gold_task.py', 'harness/grading/grade_swebench.py',
-                    'docker/swebench-agent/Dockerfile', 'config/openhands.json')},
+                    'docker/swebench-agent/Dockerfile', 'config/openhands.json',
+                    'harness/runtime/prepare_images.py', 'config/swebench-agent-binary.json')},
                 'official_grading_unchanged': True, 'judge_called': False}
     if continue_on_agent_timeout:
         baseline['continue_on_agent_timeout'] = True
@@ -489,6 +505,12 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
                      'openhands_runtime.py'):
             source = ROOT / 'harness/runtime' / name
             baseline['source_files_sha256'][str(source)] = digest(source)
+        if 'resource_budget' in policy:
+            files = [ROOT / 'harness/runtime' / name for name in
+                     ('usage.py', 'terminal_policy.py', 'terminal_network.py', 'terminal_evidence.py')]
+            files.extend(sorted((ROOT / 'docker/swebench-agent/hooks').glob('*.py')))
+            for source in files:
+                baseline['source_files_sha256'][str(source)] = digest(source)
         for name in ('harness/common/paths.py', 'harness/common/swebench_artifacts.py',
                      'harness/common/trace_evidence.py', 'harness/datasets/prepare_gold.py'):
             baseline['source_files_sha256'][str(ROOT / name)] = digest(ROOT / name)
@@ -584,13 +606,24 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
         started_cases += 1
         case.mkdir(parents=True, exist_ok=True)
 
+        stage_start = None
+
         def stage(value):
+            nonlocal stage_start
+            current = time.monotonic()
+            if stage_start is not None:
+                times = state.setdefault('phase_elapsed_seconds', {})
+                previous = state['stage']
+                times[previous] = round(times.get(previous, 0) + current - stage_start, 4)
+            stage_start = current
             state.update(stage=value, updated_at=now())
             dump(case / 'state.json', state); publish()
             print(json.dumps({'instance_id': key, **state}, ensure_ascii=False), flush=True)
 
         try:
-            cfg = task_config(record); config_path = case / 'task-config.json'
+            config_path = case / 'task-config.json'
+            image_proxy = (policy['proxy_url'] or prepare_images.DEFAULT_IMAGE_PROXY) if policy else None
+            cfg = task_config(record, apt_mirror=policy.get('apt_mirror') if policy else None, image_proxy=image_proxy)
             if policy:
                 verify_sources(baseline['source_files_sha256'])
                 verify_sources({policy_binding['path']: policy_binding['sha256']})
@@ -608,16 +641,15 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
                 verify_sources({storage_binding['path']: storage_binding['sha256']})
                 from harness.runtime.image_retention import ensure_capacity
                 stage('checking_storage')
-                ensure_capacity(record, records, states, output, storage, apt_mirror=policy.get('apt_mirror'))
+                ensure_capacity(record, records, states, output, storage, apt_mirror=policy.get('apt_mirror'), agent_config=cfg)
             elif shutil.disk_usage(output).free < 12 * 2**30:
                 raise RuntimeError('可用磁盘空间少于 12 GiB；拒绝继续处理镜像或任务')
             stage('preparing_image')
             if policy:
                 args = [str(ROOT / '.venv/bin/python'), '-m', 'harness.runtime.prepare_images',
                         '--registry', str(registry_path), '--instance-id', key, '--output', str(case),
-                        '--timeout', str(policy['image_prepare_timeout_seconds'])]
-                if policy['proxy_url']:
-                    args += ['--proxy-url', policy['proxy_url']]
+                        '--timeout', str(policy['image_prepare_timeout_seconds']),
+                        '--task-config', str(config_path), '--proxy-url', image_proxy]
                 if policy.get('apt_mirror'):
                     args += ['--apt-mirror', policy['apt_mirror']]
                 if stream_image_import:
@@ -638,8 +670,11 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
                 verify_agent_environment(environment_binding)
                 stage('agent_running')
                 options = {} if agent_env is None else {'env': agent_env}
-                state['agent_exit_code'] = invoke([str(ROOT / '.venv-openhands/bin/python'), '-m', 'harness.runtime.run_gold_task',
-                    '--config', str(config_path), '--output', str(run_dir), '--model', model], case / 'agent.log',
+                args = [str(ROOT / '.venv-openhands/bin/python'), '-m', 'harness.runtime.run_gold_task',
+                        '--config', str(config_path), '--output', str(run_dir), '--model', model]
+                if 'resource_budget' in cfg:
+                    args += ['--config-sha256', hashlib.sha256(json_text(cfg).encode()).hexdigest()]
+                state['agent_exit_code'] = invoke(args, case / 'agent.log',
                     cfg['agent_timeout_seconds'] + 150 if policy else 2400,
                     **options)
                 verify_agent_environment(environment_binding)
@@ -653,13 +688,14 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
             if run.get('instance_id') != key:
                 raise ValueError('运行身份标识不匹配')
             state.update(run_id=run['run_id'], agent_status=run['status'],
+                         termination_reason=run.get('termination_reason'),
                          event_count=sum(run.get('event_counts', {}).values()), partial_patch=run.get('partial_patch',False))
             if run.get('container_id') and run.get('container_cleanup') != 'passed':
                 state['error_type'] = 'AgentContainerCleanupUnverified'
                 stage('needs_investigation')
                 break
             if run.get('termination_reason') in {
-                    'LLMServiceUnavailableError', 'LLMAuthenticationError', 'LLMRateLimitError'}:
+                    'budget_exhausted', 'LLMServiceUnavailableError', 'LLMAuthenticationError', 'LLMRateLimitError'}:
                 state['error_type'] = run['termination_reason']
                 stage('needs_investigation')
                 break
@@ -694,13 +730,7 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
                 state['error_type'] = 'InvalidOfficialGrade'
                 stage('needs_investigation')
                 break
-            stage('cleaning' if policy and cleanup else 'completed')
-            if cleanup:
-                if policy:
-                    cleanup_images(record, cfg, case, deadline_seconds=60)
-                    stage('completed')
-                else:
-                    cleanup_images(record, cfg, case)
+            stage('completed')
         except Exception as exc:
             state.update(error_type=type(exc).__name__)
             stage('needs_investigation')
@@ -711,6 +741,12 @@ def _build(registry_path, output, model='flash', limit=None, cleanup=False, agen
 
 
 def main():
+    def nonnegative_count(value):
+        count = int(value)
+        if count < 0:
+            raise argparse.ArgumentTypeError('用例数必须为非负整数')
+        return count
+
     def positive_count(value):
         count = int(value)
         if count <= 0:
@@ -721,7 +757,7 @@ def main():
     parser.add_argument('--registry', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--model', choices=('flash','pro'), default='flash')
-    parser.add_argument('--limit', type=positive_count,
+    parser.add_argument('--limit', type=nonnegative_count,
                         help='仅考虑固定执行顺序中指定长度的前缀')
     allowance = parser.add_mutually_exclusive_group()
     allowance.add_argument('--next-one', dest='max_new_cases', action='store_const', const=1,
@@ -730,13 +766,14 @@ def main():
                            help='本次调用最多处理的未完成用例数')
     retention = parser.add_mutually_exclusive_group()
     retention.add_argument('--cleanup-images', dest='cleanup_images', action='store_true',
-                           help='完成后明确移除任务镜像及归属本项目的构建缓存')
+                           help='已弃用且不允许使用；评测运行保留镜像和构建缓存。')
     retention.add_argument('--keep-images', dest='cleanup_images', action='store_false',
                            help='保留任务镜像和构建缓存（默认行为）')
     parser.set_defaults(cleanup_images=False)
     parser.add_argument('--agent-environment', type=Path,
                         help='为 Agent 子进程锁定的、仅含 Docker 配置的 JSON 环境文件')
-    parser.add_argument('--execution-policy', type=Path, help='明确的有界执行及重试策略')
+    parser.add_argument('--execution-policy', type=Path, default=DEFAULT_POLICY,
+                        help='有界执行及重试策略（默认 execution-budget-v1）')
     parser.add_argument('--seed-run-map', type=Path,
                         help='明确指定 30 条用例的官方结果映射（或在主动启用后使用已验证超时）')
     parser.add_argument('--continue-on-agent-timeout', action='store_true',
@@ -745,6 +782,8 @@ def main():
                         help='导入已校验的缓存 OCI blob，不创建第二份完整归档副本')
     parser.add_argument('--storage-policy', type=Path, help='使用已校验的本地镜像归档限制 Docker 驻留量')
     args=parser.parse_args()
+    if args.cleanup_images:
+        parser.error('--cleanup-images 与运行时镜像保留策略不兼容')
     result=build(args.registry,args.output,args.model,args.limit,args.cleanup_images,args.agent_environment,
                  args.execution_policy,args.seed_run_map,max_new_cases=args.max_new_cases,
                  continue_on_agent_timeout=args.continue_on_agent_timeout,

@@ -1,5 +1,5 @@
 import copy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import importlib
 import importlib.util
@@ -53,7 +53,7 @@ class GoldBatchTests(unittest.TestCase):
         self.assertEqual(self.api.new_cache_ids(before, after), ['new'])
 
     def test_cli_keeps_images_unless_cleanup_is_explicit(self):
-        for flags, expected in [([], False), (['--keep-images'], False), (['--cleanup-images'], True)]:
+        for flags, expected in [([], False), (['--keep-images'], False)]:
             with self.subTest(flags=flags), patch.object(sys, 'argv',
                     ['batch_run', '--registry', 'registry.json', '--output', 'output', *flags]), \
                     patch.object(self.api, 'build', return_value={'recorded_runs': 0, 'planned': 30, 'states': {}}) as build, \
@@ -71,7 +71,7 @@ class GoldBatchTests(unittest.TestCase):
                 self.assertEqual(build.call_args.kwargs['max_new_cases'], expected)
 
     def test_cli_rejects_invalid_or_conflicting_case_limits(self):
-        for flags in (['--limit', '0'], ['--limit', '-1'], ['--max-new-cases', '0'],
+        for flags in (['--limit', '-1'], ['--max-new-cases', '0'],
                       ['--max-new-cases', '-2'], ['--next-one', '--max-new-cases', '2']):
             with self.subTest(flags=flags), patch.object(sys, 'argv',
                     ['batch_run', '--registry', 'registry.json', '--output', 'output', *flags]), \
@@ -111,6 +111,86 @@ class GoldBatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.api.load_registry(path)
             bad=copy.deepcopy(value);bad['instances'][0]['amd64_manifest']['raw']='{}';path.write_text(json.dumps(bad))
             with self.assertRaises(ValueError):self.api.load_registry(path)
+
+    def test_cli_keeps_images_by_default_and_with_keep_flag(self):
+        for flags in ([], ['--keep-images']):
+            with self.subTest(flags=flags), patch.object(sys, 'argv',
+                    ['batch_run', '--registry', 'registry.json', '--output', 'output', *flags]), \
+                    patch.object(self.api, 'build', return_value={'recorded_runs': 0, 'planned': 30, 'states': {}}) as build, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(self.api.main(), 0)
+                self.assertIs(build.call_args.args[4], False)
+
+
+    def test_cli_rejects_explicit_cleanup_before_calling_build(self):
+        error = io.StringIO()
+        with patch.object(sys, 'argv', [
+                'batch_run', '--registry', 'registry.json', '--output', 'output', '--cleanup-images']), \
+                patch.object(self.api, 'build', return_value={'recorded_runs': 0, 'states': {}}) as build, \
+                redirect_stdout(io.StringIO()), redirect_stderr(error):
+            with self.assertRaises(SystemExit) as caught:
+                self.api.main()
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn('镜像保留', error.getvalue())
+        build.assert_not_called()
+
+
+    def test_legacy_preparation_reuses_only_the_same_verified_recipe(self):
+        from test_prepare_images import registry_fixture
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, row = registry_fixture(root)
+            cfg = self.api.task_config(row)
+            digest = row['amd64_manifest']['digest']
+            official = {'Id': digest, 'Architecture': 'amd64', 'Os': 'linux',
+                        'Descriptor': {'digest': digest}, 'RootFS': {'Layers': []}}
+            agent_id = 'sha256:' + 'e' * 64
+            recipe = cfg.get('agent_build_recipe', {'sha256': 'expected-recipe'})
+            agent = dict(official, Id=agent_id, Config={'Labels': {
+                'org.coding-agent-eval.build-recipe-sha256': recipe['sha256'],
+                'org.coding-agent-eval.apt-mirror': ''}})
+            with patch.object(self.api, 'inspect_image', side_effect=[official, agent]), \
+                    patch.object(self.api, 'command') as command:
+                self.api.prepare_image(row, cfg, root)
+            command.assert_not_called()
+            saved = json.loads((root / 'images.json').read_text())
+            self.assertEqual(saved.get('build_recipe'), recipe)
+            self.assertEqual(saved['agent']['Id'], agent_id)
+            wrong = dict(agent, Config={'Labels': {}})
+            with patch.object(self.api, 'inspect_image', side_effect=[official, wrong]), \
+                    patch.object(self.api, 'command') as command:
+                with self.assertRaisesRegex(ValueError, '配方'):
+                    self.api.prepare_image(row, cfg, root)
+            command.assert_not_called()
+
+
+    def test_legacy_preparation_verifies_layers_from_manifest_only_registry(self):
+        from test_prepare_images import registry_fixture
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, row = registry_fixture(root)
+            row.pop('image_config')
+            cfg = self.api.task_config(row)
+            digest = row['amd64_manifest']['digest']
+            official = {'Id': digest, 'Architecture': 'amd64', 'Os': 'linux',
+                        'Descriptor': {'digest': digest}, 'RootFS': {'Layers': ['sha256:' + 'a' * 64]}}
+            agent_id = 'sha256:' + 'e' * 64
+            agent = dict(official, Id=agent_id, Config={'Labels': {
+                'org.coding-agent-eval.build-recipe-sha256': cfg['agent_build_recipe']['sha256'],
+                'org.coding-agent-eval.apt-mirror': ''}})
+            with patch.object(self.api, 'inspect_image', side_effect=[official, agent]), \
+                    patch.object(self.api, 'command') as command:
+                self.api.prepare_image(row, cfg, root)
+            command.assert_not_called()
+            self.assertEqual(json.loads((root / 'images.json').read_text())['agent']['Id'], agent_id)
+            wrong = dict(agent, RootFS={'Layers': ['sha256:' + 'b' * 64]})
+            with patch.object(self.api, 'inspect_image', side_effect=[official, wrong]), \
+                    patch.object(self.api, 'command') as command:
+                with self.assertRaisesRegex(ValueError, 'Agent 镜像.*基础镜像'):
+                    self.api.prepare_image(row, cfg, root)
+            command.assert_not_called()
+
+
 
 
 class GoldBatchStopTests(unittest.TestCase):
@@ -188,6 +268,9 @@ class GoldBatchStopTests(unittest.TestCase):
         kwargs.setdefault('limit', 2)
         kwargs.setdefault('cleanup', False)
         with redirect_stdout(self.stdout):
+            if 'execution_policy' not in kwargs and not kwargs['cleanup']:
+                del kwargs['cleanup']
+                return self.api._build(self.registry, self.output, **kwargs)
             return self.api.build(self.registry, self.output, **kwargs)
 
     def assert_stopped_at_first(self, result):
@@ -440,7 +523,7 @@ class GoldBatchStopTests(unittest.TestCase):
 
     def test_case_limits_reject_nonpositive_bool_and_noninteger_before_work(self):
         for name in ('limit', 'max_new_cases'):
-            for value in (0, -1, True, False, 1.5, '1'):
+            for value in ((-1, True, False, 1.5, '1') if name == 'limit' else (0, -1, True, False, 1.5, '1')):
                 with self.subTest(name=name, value=value):
                     with self.assertRaisesRegex(ValueError, name):
                         self.build(**{name: value})
@@ -478,6 +561,9 @@ class GoldBatchStopTests(unittest.TestCase):
     def test_default_api_retains_images_after_verifying_container_cleanup(self):
         with patch.object(self.api, 'cleanup_images') as cleanup, \
                 patch.object(self.api, 'load_hard_grade', return_value={'status': 'resolved', 'resolved': True}), \
+                patch.object(self.api, 'DEFAULT_POLICY', self.bounded_policy()), \
+                patch.object(self.api, 'bounded_command', side_effect=lambda args, log, timeout, env=None:
+                    0 if args[2] == 'harness.runtime.prepare_images' else self.external_command(args, log, timeout, env)), \
                 redirect_stdout(self.stdout):
             result = self.api.build(self.registry, self.output, limit=1)
         self.assertEqual(result['states'][self.keys[0]]['stage'], 'completed')
@@ -485,7 +571,7 @@ class GoldBatchStopTests(unittest.TestCase):
         cleanup.assert_not_called()
         baseline = json.loads((self.output / 'experiment.json').read_text())
         self.assertEqual(baseline['image_retention'], 'keep')
-        with self.assertRaisesRegex(ValueError, '基线已变化'):
+        with self.assertRaisesRegex(ValueError, '镜像保留'):
             self.api.build(self.registry, self.output, limit=1, cleanup=True)
 
     def test_five_minute_policy_forwards_mirror_and_stops_after_timeout(self):
@@ -664,10 +750,10 @@ class GoldBatchStopTests(unittest.TestCase):
         with patch.dict(os.environ, parent, clear=True), \
                 patch.object(self.api, 'prepare_image', side_effect=lambda *args: boundaries.append(dict(os.environ))), \
                 patch.object(self.api, 'cleanup_images', side_effect=lambda *args: boundaries.append(dict(os.environ))):
-            result = self.build(agent_environment=profile, cleanup=True)
+            result = self.build(agent_environment=profile, cleanup=False)
             self.assertEqual(dict(os.environ), parent)
         self.assertEqual(result['states'][self.keys[1]]['stage'], 'completed')
-        self.assertEqual(boundaries, [parent] * 4)
+        self.assertEqual(boundaries, [parent] * 2)
         for args, env in zip(self.commands, self.command_environments):
             if args[2] == 'harness.runtime.run_gold_task':
                 self.assertEqual(env['DOCKER_CONFIG'], str(config.parent))
@@ -748,6 +834,43 @@ class GoldBatchStopTests(unittest.TestCase):
             result = self.build(agent_environment=profile)
         self.assert_stopped_at_first(result)
         self.assertEqual(len(self.commands), 1)
+
+    def test_public_limit_rejects_negative_before_lock_and_zero_selects_no_work(self):
+        with patch.object(self.api, 'bounded_command', return_value=1) as command:
+            with self.assertRaisesRegex(ValueError, 'limit'):
+                self.api.build(self.registry, self.output, limit=-1)
+            command.assert_not_called()
+        self.assertFalse(self.output.exists())
+        result = self.api.build(self.registry, self.output, limit=0)
+        self.assertTrue(all(row['stage'] == 'pending' for row in result['states'].values()))
+        self.assertEqual(self.commands, [])
+        self.api.prepare_image.assert_not_called()
+
+
+    def test_api_rejects_cleanup_before_output_image_or_container_work(self):
+        for policy in (None, self.bounded_policy()):
+            with self.subTest(policy=policy), \
+                    patch.object(self.api, 'load_registry', return_value=[]) as registry, \
+                    patch.object(self.api, 'prepare_image') as prepare, \
+                    patch.object(self.api.subprocess, 'run') as docker:
+                with self.assertRaisesRegex(ValueError, '镜像保留'):
+                    self.build(cleanup=True, execution_policy=policy)
+                registry.assert_not_called()
+                prepare.assert_not_called()
+                docker.assert_not_called()
+                self.assertFalse(self.output.exists())
+                self.assertEqual(self.commands, [])
+
+
+    def test_default_api_retains_images_when_container_cleanup_is_unverified(self):
+        self.container_names = f'sweb.eval.{self.keys[0]}.run-0\n'
+        result = self.build(limit=1)
+        self.assert_stopped_at_first(result)
+        self.assertEqual(result['states'][self.keys[0]]['grader_container_cleanup'], 'unverified')
+        self.assertEqual([args[2] for args in self.commands],
+                         ['harness.runtime.run_gold_task', 'harness.grading.grade_swebench'])
+
+
 
 
 class GoldBatchCommandEnvironmentTests(unittest.TestCase):
