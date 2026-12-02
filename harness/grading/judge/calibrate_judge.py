@@ -1,4 +1,4 @@
-"""Compare source-verified human gold with versioned Judge results, without model calls."""
+"""比较已验证来源的人工黄金标签与版本化 Judge 结果，不调用模型。"""
 
 import argparse
 from datetime import datetime
@@ -32,7 +32,7 @@ def _bundle(folder, sources):
         _bytes(_child(folder, name), sources, wanted)
     original = manifest.get('source_files_sha256')
     if not isinstance(original, dict) or not original:
-        raise ValueError('A provenance source-file inventory is required')
+        raise ValueError('必须提供来源文件清单')
     _check_sources(original)
     for path, wanted in original.items():
         _bytes(path, sources, wanted)
@@ -43,11 +43,11 @@ def _gold(folder, candidates, selected, candidate_manifest, sources, scratch):
     manifest = _bundle(folder, sources)
     if (manifest.get('stage') != 'gold_labels' or manifest.get('gold_exported') is not True
             or manifest.get('num_rows') != 30 or manifest.get('derived_version') != 'coding-agent-gold-labels-v1'):
-        raise ValueError('Expected finalized 30-case human gold, not candidates')
+        raise ValueError('必须提供最终确认的 30 条人工黄金标签，不能使用候选标签')
     if (manifest.get('source') != candidate_manifest['source']
             or manifest.get('parent', {}).get('manifest_sha256') != digest(Path(candidates) / 'manifest.json')
             or Path(manifest.get('parent', {}).get('path', '')).resolve() != Path(candidates).resolve()):
-        raise ValueError('Gold candidate provenance differs from the selected baseline')
+        raise ValueError('黄金候选集来源与所选基线不一致')
     wrappers_a = _lines(folder / 'round-a.jsonl', sources)
     wrappers_b = _lines(folder / 'round-b.jsonl', sources)
     original = _json(folder / 'pre-adjudication-agreement.json', sources)
@@ -57,17 +57,17 @@ def _gold(folder, candidates, selected, candidate_manifest, sources, scratch):
     a = _validate_round(wrappers_a, selected, sources, scratch, 'gold-a')
     b = _validate_round(wrappers_b, selected, sources, scratch, 'gold-b')
     if _agreement(a, b, original.get('mode')) != original:
-        raise ValueError('Gold original agreement does not reproduce from its human reviews')
+        raise ValueError('无法根据人工评审复现黄金集原始一致性结果')
     comparison_hash = digest(folder / 'pre-adjudication-agreement.json')
     if manifest.get('comparison_sha256') != comparison_hash:
-        raise ValueError('Gold comparison checksum mismatch')
+        raise ValueError('黄金集比较结果校验值不匹配')
     result = adjudicate(a, b, original, decisions, comparison_hash)
     if result['status'] != 'gold_ready' or _json(folder / 'readiness.json', sources) != result['readiness']:
-        raise ValueError('Gold adjudication/readiness does not reproduce')
+        raise ValueError('无法复现黄金集仲裁或就绪状态')
     paths = {w['review']['identity']['instance_id']: w['run_dir'] for w in wrappers_a}
     expected = [{'run_dir': paths[r['identity']['instance_id']], 'review': r} for r in result['labels']]
     if final != expected or set(paths) != set(selected):
-        raise ValueError('Gold labels differ from the source-verified adjudication')
+        raise ValueError('黄金标签与已验证来源的仲裁结果不一致')
     reviews = _validate_round(final, selected, sources, scratch, 'gold-final', require_protocol=False)
     return final, reviews, original, manifest
 
@@ -78,79 +78,79 @@ def _judge(folder, wrapper, selected, sources, scratch, index):
     manifest = _bundle(folder, sources)
     if (manifest.get('stage') != 'judge_result' or manifest.get('status') != 'scored_candidate'
             or manifest.get('mode') not in ('live', 'replay')):
-        raise ValueError('Calibration requires validated scored Judge results')
+        raise ValueError('校准必须使用已验证且已评分的 Judge 结果')
     review = _json(folder / 'review.json', sources)
     identity = wrapper['review']['identity']
     if (manifest.get('identity') != identity or review.get('identity') != identity
             or review.get('reviewer', {}).get('kind') != 'agent' or review.get('gold_status') == 'gold'):
-        raise ValueError('Judge identity or agent reviewer differs from the gold run')
+        raise ValueError('Judge 标识或 Agent 评审者与黄金集运行不一致')
     if (review.get('trace_assessment', {}).get('complete_for_scoring') is not True
             or any(item.get('status') == 'insufficient_evidence' for item in review.get('dimensions', {}).values())):
-        raise ValueError('Judge has incomplete evidence and still requires review')
+        raise ValueError('Judge 证据不完整，仍需复核')
     if Path(manifest.get('source_run_dir', '')).resolve() != Path(wrapper['run_dir']).resolve():
-        raise ValueError('Judge source run directory differs from its gold annotation')
+        raise ValueError('Judge 源运行目录与黄金标注不一致')
     prefix = f'judge-{index}'
     _validate_round([{'run_dir': wrapper['run_dir'], 'review': review}], selected, sources,
                     scratch, prefix, require_protocol=False)
     checked = scratch / f'{prefix}-0-analysis'
     evidence = _json(folder / 'evidence.json', sources)
     if evidence != json.loads((checked / 'evidence.json').read_text()):
-        raise ValueError('Judge evidence differs from current source evidence')
+        raise ValueError('Judge 证据与当前源证据不一致')
     if _json(folder / 'score.json', sources) != json.loads((checked / 'score.json').read_text()):
-        raise ValueError('Judge score does not reproduce from its review and official result')
+        raise ValueError('无法根据评审及官方结果复现 Judge 分数')
     config_path = Path(manifest.get('judge_config_path', '')).resolve()
     if not config_path.is_file() or manifest.get('judge_config_sha256') != digest(config_path):
-        raise ValueError('Judge configuration checksum is missing or differs from its source')
+        raise ValueError('Judge 配置校验值缺失或与来源不一致')
     _bytes(config_path, sources, manifest.get('judge_config_sha256'))
     config = load_config(config_path)
     if manifest.get('model_id') != config['model_id']:
-        raise ValueError('Judge model differs from its configuration snapshot')
+        raise ValueError('Judge 模型与配置快照不一致')
     prompt_hash = object_digest({'prompt_version': judge_prompt.PROMPT_VERSION,
                                 'prompt': judge_prompt.PROMPT_TEXT,
                                 'examples_sha256': digest(judge_prompt.EXAMPLES_PATH)})
     if manifest.get('prompt_sha256') != prompt_hash:
-        raise ValueError('Judge prompt fingerprint differs from the current version')
+        raise ValueError('Judge 提示词指纹与当前版本不一致')
     for path in (judge_prompt.EXAMPLES_PATH, ROOT / 'harness/grading/judge/judge_prompt.py', ROOT / 'harness/grading/judge/judge_client.py'):
         _bytes(path, sources)
     task = agent_input(selected[identity['instance_id']])
     if _json(folder / 'task.json', sources) != task:
-        raise ValueError('Judge issue/task differs from its immutable dataset input')
+        raise ValueError('Judge issue 或任务与不可变数据集输入不一致')
     events_content = _bytes(Path(wrapper['run_dir']) / 'events.jsonl', sources, identity['events_sha256'])
     if _bytes(folder / 'events.jsonl', sources) != events_content:
-        raise ValueError('Judge archived trajectory differs from its source')
+        raise ValueError('Judge 归档轨迹与来源不一致')
     events = [json.loads(line) for line in events_content.decode('utf-8').splitlines() if line.strip()]
     rubric = load_rubric()
     rebuilt = judge_prompt.build_request(task['problem_statement'], events, identity,
         evidence['sources']['hard'], rubric, run_evidence=evidence['sources']['run'],
         max_input_bytes=config['max_input_bytes'])
     if rebuilt['projection']['needs_review']:
-        raise ValueError('Judge projected evidence requires review and cannot qualify for calibration')
+        raise ValueError('Judge 投影证据需要复核，不能用于校准资格认定')
     request = _json(folder / 'request.json', sources)
     if (request != rebuilt or manifest.get('input_sha256') != rebuilt['input_sha256']
             or manifest.get('example_instance_ids') != rebuilt['example_instance_ids']):
-        raise ValueError('Judge request/input/example binding does not reproduce')
+        raise ValueError('无法复现 Judge 请求、输入与示例的绑定关系')
     response = _json(folder / 'response.json', sources)
     if (not isinstance(response.get('model'), str) or not response['model'].strip()
             or manifest.get('returned_model') != response['model']):
-        raise ValueError('Judge returned model identity is missing or inconsistent')
+        raise ValueError('Judge 返回的模型标识缺失或不一致')
     parsed = judge_prompt.parse_response(response.get('content'), identity=identity,
         hard=evidence['sources']['hard'], trace=evidence['trace'], rubric=rubric,
         sources=evidence['sources'], model_id=config['model_id'], reviewed_at=review.get('reviewed_at'),
         projection=rebuilt['projection'])
     if parsed != review:
-        raise ValueError('Judge review differs from its validated response')
+        raise ValueError('Judge 评审与已验证响应不一致')
     return review, manifest, response['model']
 
 
 
 def build(gold_dir, judge_map_path, output, candidates=OUTPUT):
-    """Revalidate finalized gold, Judge provenance and metrics; never run a model."""
+    """重新验证最终黄金标签、Judge 来源和指标，不运行模型。"""
     gold_dir, judge_map_path = Path(gold_dir).resolve(), Path(judge_map_path).resolve()
     selected, candidate_manifest, sources = _context(candidates)
     mapping = _json(judge_map_path, sources)
     if (not isinstance(mapping, dict) or any(key not in selected for key in mapping)
             or any(not isinstance(value, str) or not value.strip() for value in mapping.values())):
-        raise ValueError('Judge map must map selected instance IDs to result directories')
+        raise ValueError('Judge 映射必须将所选实例 ID 映射到结果目录')
     output = _output(output, protected=[gold_dir, candidates, *mapping.values()])
     with tempfile.TemporaryDirectory(prefix='judge-calibration-validate-') as td:
         scratch = Path(td)
@@ -166,7 +166,7 @@ def build(gold_dir, judge_map_path, output, candidates=OUTPUT):
             actual_models.add(actual_model)
     fingerprints = {(m['judge_config_sha256'], m['prompt_sha256'], m['model_id']) for m in manifests}
     if len(fingerprints) > 1 or len(actual_models) > 1:
-        raise ValueError('One calibration requires a single model, configuration and prompt version')
+        raise ValueError('同一次校准必须使用同一模型、配置和提示词版本')
     examples = sorted({key for m in manifests for key in m['example_instance_ids']})
     result = compare_judge_reviews(gold_reviews, judge_reviews, excluded_example_instance_ids=examples)
     result.update(calibration_version=VERSION, metric_thresholds_pass=result['calibration_pass'],
@@ -180,7 +180,7 @@ def build(gold_dir, judge_map_path, output, candidates=OUTPUT):
                   returned_models=sorted(actual_models),
                   provider_model_alias_differs=bool(manifests and actual_models != {manifests[0]['model_id']}),
                   example_instance_ids=examples,
-                  evidence_basis='source-validated local records; human independence and transport mode are recorded declarations')
+                  evidence_basis='已验证来源的本地记录；人工独立性和传输模式属于记录中的声明')
     if any(m['mode'] != 'live' for m in manifests):
         result['unavailable_reasons'].append('replay_results_exploratory_only')
     result['calibration_pass'] = not result['unavailable_reasons']
@@ -202,7 +202,7 @@ def build(gold_dir, judge_map_path, output, candidates=OUTPUT):
         verify_bundle(staging)
         _check_sources(sources)
         if output.exists():
-            raise FileExistsError('Output appeared during calibration')
+            raise FileExistsError('校准期间出现了同名输出')
         staging.rename(output)
         return result
     finally:

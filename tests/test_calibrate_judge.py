@@ -1,4 +1,4 @@
-"""All runs, humans, model responses and gold labels here are temporary fixtures."""
+"""此处所有运行、人员、模型响应和黄金标签均为临时测试样例。"""
 import copy
 import importlib
 import importlib.util
@@ -43,7 +43,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             events = json_lines(events_path)
             events[1]['observation']['content'] = [{'type': 'text', 'text': 'Synthetic check failed.'}]
             if index == 0:
-                # SDK save-directory configuration does not mean native text was omitted.
+                # SDK 保存目录配置不意味着原生文本被省略。
                 events[1]['observation']['full_output_save_dir'] = '/tmp/synthetic-test-output'
             write_lines(events_path, events)
         write_json(cls.root / 'run-map.json', cls.mapping)
@@ -107,7 +107,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             manifest = json.loads((root / 'forged-gold/manifest.json').read_text())
             manifest['files_sha256']['gold-labels.jsonl'] = digest(root / 'forged-gold/gold-labels.jsonl')
             write_json(root / 'forged-gold/manifest.json', manifest)
-            with self.assertRaisesRegex(ValueError, 'gold|Gold|adjudicat'):
+            with self.assertRaisesRegex(ValueError, '黄金|仲裁'):
                 self.api.build(root / 'forged-gold', self.root / 'judge-map.json', root / 'bad')
             self.assertFalse((root / 'bad').exists())
 
@@ -174,7 +174,7 @@ class CalibrateJudgeTests(unittest.TestCase):
     def test_analysis_cannot_be_written_inside_a_source_run(self):
         output = Path(next(iter(self.mapping.values()))) / 'forbidden-calibration'
         try:
-            with self.assertRaisesRegex(ValueError, 'source'):
+            with self.assertRaisesRegex(ValueError, '来源|源文件|源目录'):
                 self.api.build(self.root / 'gold', self.root / 'judge-map.json', output)
             self.assertFalse(output.exists())
         finally:
@@ -199,7 +199,7 @@ class CalibrateJudgeTests(unittest.TestCase):
             write_json(root / 'abstention/manifest.json', result)
             mapping[key] = str(root / 'abstention')
             write_json(root / 'map.json', mapping)
-            with self.assertRaisesRegex(ValueError, 'incomplete|review|evidence'):
+            with self.assertRaisesRegex(ValueError, '不完整|复核|证据'):
                 self.api.build(self.root / 'gold', root / 'map.json', root / 'bad')
             self.assertFalse((root / 'bad').exists())
 

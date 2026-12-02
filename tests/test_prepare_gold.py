@@ -53,7 +53,7 @@ class PrepareGoldTests(unittest.TestCase):
             out = root / 'out'
             self.api.build(out, version)
             (out / 'instance_ids.txt').write_text('wrong\n')
-            with self.assertRaisesRegex(ValueError, 'checksum'):
+            with self.assertRaisesRegex(ValueError, '校验值'):
                 self.api.read_candidates(out)
 
 

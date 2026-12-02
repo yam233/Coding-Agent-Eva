@@ -1,17 +1,17 @@
-# Gold Calibration Implementation Plan
+# 黄金标注与校准实施计划
 
 > 用户已授权自主实现；独立文件并行、测试先行、最终只读审查。
 
-**Goal:** 30条可追溯标注候选，以及从真实轨迹双轮评审到一致性与仲裁的工具；不冒称已产黄金。
-**Architecture:** 选择器、不可变候选构建器、纯一致性计算、纯仲裁与验收、已有评分工具的文件工作流。
-**Tech Stack:** Python标准库、JSON/JSONL、unittest。
-**Spec:** docs/superpowers/specs/2026-11-30-gold-calibration-design.md
+**目标：** 30条可追溯标注候选，以及从真实轨迹双轮评审到一致性与仲裁的工具；不冒称已产黄金。
+**架构：** 选择器、不可变候选构建器、纯一致性计算、纯仲裁与验收、已有评分工具的文件工作流。
+**技术栈：** Python标准库、JSON/JSONL、unittest。
+**设计依据：** docs/superpowers/specs/2026-11-30-gold-calibration-design.md
 
-## Constraints / Review Focus
+## 约束与审查重点
 
 保留raw/v1/v2/专项/Rubric；每例绑定同一instance/run/事件/规则哈希；NA不补零、Kappa常数情形不算1；两名AI不等于两个人；自重标≥7整天；不得用仲裁后分数计算合格Kappa；30例覆盖与高低分均衡未观察时明确缺口。
 
-## Tasks
+## 任务
 
 - [x] 实现选择器与测试：30、9/15/6、16格、12仓库、4个难度边界锚点。
 - [x] 实现一致性与测试：普通/线性Kappa、NA、身份、7天、30例/20数值配对、分歧。
@@ -19,7 +19,7 @@
 - [x] 实现候选构建与文件工作流；只读验证已有运行，空缺保持待运行。
 - [x] 一页标注规范、VERSION、README；完整测试和独立审查；生成候选与实际就绪报告。
 
-## Progress
+## 进展
 
 准备阶段已实现，正式黄金标注尚未完成。已生成30条候选及来源校验清单，并同步记录VERSION；现有3条历史run属于同一回归集外实例，本批匹配真实运行0/30、人工标注0条。
 

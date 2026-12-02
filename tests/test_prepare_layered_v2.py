@@ -68,7 +68,7 @@ class LayeredV2BuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             parent = Path(temp)
             (parent / 'manifest.json').write_text('{}')
-            with self.assertRaisesRegex(ValueError, 'manifest'):
+            with self.assertRaisesRegex(ValueError, '清单'):
                 read_parent(parent)
 
     def test_refuses_protected_paths_and_duplicate_version_before_mutation(self):
@@ -80,9 +80,9 @@ class LayeredV2BuildTests(unittest.TestCase):
                 build(root / 'new', version)
             self.assertFalse((root / 'new').exists())
             for protected in ('data/raw', 'data/processed/smoke-v1', 'data/processed/layered-candidate-v1'):
-                with self.assertRaisesRegex(ValueError, 'protected'):
+                with self.assertRaisesRegex(ValueError, '受保护'):
                     build(ROOT / protected / 'do-not-create', version)
-            with self.assertRaisesRegex(ValueError, 'protected'):
+            with self.assertRaisesRegex(ValueError, '受保护'):
                 build(root / 'new', ROOT / 'data/raw/swe_bench_lite.manifest.json')
 
 

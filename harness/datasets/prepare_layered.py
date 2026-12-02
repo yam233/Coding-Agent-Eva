@@ -1,4 +1,4 @@
-"""Build the first offline candidate suite without changing the raw dataset."""
+"""构建首版离线候选集，不修改原始数据集。"""
 
 import argparse
 from collections import Counter, defaultdict
@@ -27,7 +27,7 @@ VERSIONS = {
 }
 DEFAULT_OUTPUT = ROOT / 'data/processed/layered-candidate-v1'
 SAMPLING = {
-    'method': 'deterministic greedy coverage; then balance repo and repo x estimated difficulty; SHA256(seed:instance_id) breaks ties',
+    'method': '先按确定性贪心规则覆盖，再平衡仓库及仓库 × 估计难度；用 SHA256(seed:instance_id) 打破平局',
     'seed': SEED,
     'coverage_weights': {'repo': 16, 'task_type': 8, 'difficulty': 4, 'priority': 2,
                          'dependency': 1, 'input_clarity': 1, 'boundary': 1},
@@ -54,7 +54,7 @@ def display_path(path):
 def validate_source(source, manifest):
     for relative, expected in manifest['files_sha256'].items():
         if digest(source / relative) != expected:
-            raise ValueError(f'Mother dataset checksum mismatch: {relative}')
+            raise ValueError(f'母库校验值不匹配：{relative}')
 
 
 def write_dataset(directory, rows, source, parent, version, created, selection, provenance):
@@ -81,7 +81,7 @@ def scenario_matrix(rows):
     return {'status': 'candidate_unreviewed', 'dimensions': dimensions,
             'cells': [{**dict(zip(dimensions, key)), 'count': len(ids), 'instance_ids': sorted(ids)}
                       for key, ids in sorted(groups.items())],
-            'note': 'Observed cells only. Missing cells are coverage gaps, not implied coverage. Difficulty is estimated.'}
+            'note': '仅统计已观察到的单元；缺失单元表示覆盖缺口，不能推定已覆盖。难度为估计值。'}
 
 
 def distribution(rows, name):
@@ -157,22 +157,22 @@ def build(output_root=DEFAULT_OUTPUT, version_path=ROOT / 'VERSION.md'):
     output = Path(output_root).resolve()
     version_path = Path(version_path).resolve()
     if output.exists():
-        raise FileExistsError(f'Refusing to overwrite existing dataset: {output}')
+        raise FileExistsError(f'拒绝覆盖已有数据集：{output}')
     for protected in (ROOT / 'data/raw', ROOT / 'data/processed/smoke-v1'):
         if any(path.is_relative_to(protected.resolve()) for path in (output, version_path)):
-            raise ValueError(f'Output and version file must be outside protected datasets: {protected}')
+            raise ValueError(f'输出和版本文件必须位于受保护数据集之外：{protected}')
     old_version = version_path.read_text(encoding='utf-8')
     if any(version in old_version for version in VERSIONS.values()):
-        raise ValueError('This candidate version is already recorded; create a new version instead')
+        raise ValueError('此候选集版本已有记录，请创建新版本')
     mother_path = ROOT / 'data/raw/swe_bench_lite.manifest.json'
     mother = json.loads(mother_path.read_text())
     if mother['dataset_id'] != DATASET_ID or mother['revision'] != REVISION:
-        raise ValueError('Unexpected source dataset identity or revision')
+        raise ValueError('源数据集标识或修订版本不符合预期')
     raw_path = ROOT / mother['local_path']
     validate_source(raw_path, mother)
     raw = list(load_from_disk(str(raw_path))['test'])
     if len(raw) != 300 or len({r['instance_id'] for r in raw}) != 300:
-        raise ValueError('Expected 300 distinct source instances')
+        raise ValueError('源数据必须包含 300 个不同实例')
     all_rows = [annotate(r) for r in raw]
     smoke_pool = [r for r in all_rows if r['evaluation_labels']['priority']['value'] == 'P0'
                   and r['evaluation_labels']['difficulty']['value'] in ('简单', '中等')]
@@ -182,15 +182,15 @@ def build(output_root=DEFAULT_OUTPUT, version_path=ROOT / 'VERSION.md'):
               'specialty-traceback': [r for r in all_rows if r['evaluation_labels']['signals']['explicit_traceback']],
               'specialty-empty-input': [r for r in all_rows if r['evaluation_labels']['signals']['empty_input']]}
     selections = {
-        'all': {'method': 'all source test rows in original order; deterministic annotation; no sampling',
+        'all': {'method': '按原顺序使用源 test split 的全部记录；确定性标注；不抽样',
                 'seed': None, 'description': '保留母库 test 全部300条及顺序，仅追加初标、指标、证据和待复核项；不抽样，无随机种子。'},
-        'smoke': {**SAMPLING, 'eligible_count': len(smoke_pool), 'filter': 'priority=P0 AND estimated difficulty IN (简单, 中等)',
+        'smoke': {**SAMPLING, 'eligible_count': len(smoke_pool), 'filter': 'priority=P0 且估计难度属于（简单, 中等）',
                   'description': 'P0且估计简单/中等候选中确定性覆盖优先选15条；平衡仓库及仓库×难度，SHA-256打破平局，种子20261129。'},
         'regression': {**SAMPLING, 'required_instance_ids': [r['instance_id'] for r in smoke],
                        'description': '先纳入15条冒烟ID，再从全部300条中确定性覆盖优先补足75条；平衡仓库及仓库×难度，SHA-256打破平局，种子20261129。'},
-        'specialty-traceback': {'method': 'all records with literal Python traceback marker (case insensitive), source order', 'seed': None,
+        'specialty-traceback': {'method': '按源顺序选取含 Python traceback 字面标记的全部记录，不区分大小写', 'seed': None,
                                'description': '筛取问题描述含 Traceback (most recent call last) 的全部记录，保持上游顺序；文本信号专项，不抽样，无随机种子。'},
-        'specialty-empty-input': {'method': 'all records with whole-word none/null/empty/nan signal (case insensitive), source order', 'seed': None,
+        'specialty-empty-input': {'method': '按源顺序选取含完整单词 none/null/empty/nan 信号的全部记录，不区分大小写', 'seed': None,
                                  'description': '筛取问题描述含完整单词 none/null/empty/nan 的全部记录，保持上游顺序；文本信号专项，不抽样，无随机种子。'},
     }
     created = datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()
@@ -227,16 +227,16 @@ def build(output_root=DEFAULT_OUTPUT, version_path=ROOT / 'VERSION.md'):
                   'counts': {n: len(rs) for n, rs in suites.items()},
                   'files_sha256': {str(p.relative_to(staging)): digest(p) for p in sorted(staging.rglob('*')) if p.is_file()}}
         dump(staging / 'manifest.json', bundle)
-        # Recheck read-only source and VERSION before publishing the complete staged bundle.
+        # 发布完整暂存包前，重新检查只读来源和 VERSION。
         validate_source(raw_path, mother)
         if version_path.read_text(encoding='utf-8') != old_version:
-            raise ValueError('VERSION.md changed during generation; refusing to overwrite')
+            raise ValueError('生成期间 VERSION.md 发生变化，拒绝覆盖')
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=version_path.parent,
                                          prefix='.version-candidate-', delete=False) as handle:
             version_tmp = Path(handle.name)
             handle.write(old_version.rstrip() + '\n' + version_entries(output, suites, selections, created))
         if output.exists():
-            raise FileExistsError(f'Output appeared during generation: {output}')
+            raise FileExistsError(f'生成期间出现了同名输出：{output}')
         staging.rename(output)
         published = True
         version_tmp.replace(version_path)

@@ -1,8 +1,8 @@
-"""Prepare one registry-pinned image within one wall-clock deadline.
+"""在统一的实际耗时截止时间内准备一个通过注册清单锁定的镜像。
 
-This module never starts an Agent, pulls an unpinned image, or retries a whole
-preparation. Existing caches are read-only; new blobs live in .cache/harness-images.
-Run in the main thread on POSIX so the deadline also interrupts stalled I/O.
+此模块不启动 Agent，不拉取未锁定镜像，也不重试整个准备过程。
+已有缓存只读；新 blob 存放于 .cache/harness-images。
+在 POSIX 主线程中运行，使截止时间也能中断停滞的 I/O。
 """
 
 import argparse
@@ -31,28 +31,29 @@ from harness.common.paths import ROOT
 CHUNK_BYTES = 16 * 1024 * 1024
 ARCHIVE_REPORT_GLOB = 'outputs/*/recovery-*/oci-{instance_id}-download*.json'
 APT_MIRROR = 'https://mirrors.aliyun.com/ubuntu/'
+APT_MIRRORS = (APT_MIRROR, 'https://mirrors.ustc.edu.cn/ubuntu/')
 RECIPE_LABEL = 'org.coding-agent-eval.build-recipe-sha256'
 MIRROR_LABEL = 'org.coding-agent-eval.apt-mirror'
 
 
 class PreparationTimeout(TimeoutError):
-    """The complete image-preparation budget, not one request budget, expired."""
+    """整个镜像准备预算已耗尽，而非单次请求预算耗尽。"""
 
 
 class PreparationTerminated(KeyboardInterrupt):
-    """An external SIGTERM requests cleanup before the helper exits."""
+    """外部 SIGTERM 要求辅助进程在退出前完成清理。"""
 
 
 class AptFetchError(RuntimeError):
     def __init__(self, kind):
         self.kind = kind
-        super().__init__('APT fetch failed: ' + kind)
+        super().__init__('APT 获取失败：' + kind)
 
 
 class Budget:
     def __init__(self, seconds):
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
-            raise ValueError('Preparation timeout must be a positive finite duration')
+            raise ValueError('准备超时必须为有限的正时长')
         self.started = time.monotonic()
         self.deadline = self.started + seconds
         self.progress = {'stage': 'starting', 'bytes': 0}
@@ -60,7 +61,7 @@ class Budget:
     def remaining(self):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise PreparationTimeout('Image preparation deadline exceeded')
+            raise PreparationTimeout('镜像准备已超过截止时间')
         return remaining
 
     def emit(self):
@@ -71,15 +72,15 @@ class Budget:
 @contextmanager
 def wall_deadline(budget):
     if threading.current_thread() is not threading.main_thread() or not hasattr(signal, 'setitimer'):
-        raise RuntimeError('Bounded image preparation requires the POSIX main thread; use its CLI')
+        raise RuntimeError('有时限的镜像准备必须在 POSIX 主线程执行；请使用其 CLI')
     previous = signal.getsignal(signal.SIGALRM)
     previous_term = signal.getsignal(signal.SIGTERM)
     if signal.getitimer(signal.ITIMER_REAL)[0]:
-        raise RuntimeError('Cannot replace an existing process alarm')
+        raise RuntimeError('不能替换已有的进程定时信号')
     def expire(signum, frame):
-        raise PreparationTimeout('Image preparation deadline exceeded')
+        raise PreparationTimeout('镜像准备已超过截止时间')
     def terminate(signum, frame):
-        raise PreparationTerminated('Image preparation received SIGTERM')
+        raise PreparationTerminated('镜像准备收到 SIGTERM')
     signal.signal(signal.SIGALRM, expire)
     signal.signal(signal.SIGTERM, terminate)
     signal.setitimer(signal.ITIMER_REAL, budget.remaining())
@@ -106,7 +107,7 @@ def digest(path, budget):
     value = hashlib.sha256()
     path = Path(path)
     if path.is_symlink():
-        raise ValueError('Image artifacts must not be symlinks')
+        raise ValueError('镜像产物不能是符号链接')
     with path.open('rb') as source:
         for chunk in iter(lambda: source.read(4 * 1024 * 1024), b''):
             budget.remaining()
@@ -117,17 +118,17 @@ def digest(path, budget):
 def _descriptor(item):
     if (not isinstance(item, dict) or not re.fullmatch(r'sha256:[0-9a-f]{64}', item.get('digest', ''))
             or type(item.get('size')) is not int or item['size'] < 0):
-        raise ValueError('Invalid content-addressed image descriptor')
+        raise ValueError('内容寻址的镜像描述符无效')
 
 
 def load_record(registry_path, instance_id):
     if not re.fullmatch(r'[A-Za-z0-9_.-]+', instance_id):
-        raise ValueError('Invalid instance identifier')
+        raise ValueError('实例标识无效')
     raw_registry = Path(registry_path).read_bytes()
     rows = json.loads(raw_registry)['instances']
     matches = [row for row in rows if row.get('instance_id') == instance_id]
     if len(matches) != 1:
-        raise ValueError('Instance must occur exactly once in the pinned registry')
+        raise ValueError('实例必须在锁定的镜像注册清单中恰好出现一次')
     record = matches[0]
     descriptor = record['amd64_manifest']
     _descriptor(descriptor)
@@ -138,17 +139,17 @@ def load_record(registry_path, instance_id):
             or record.get('tag_ref') != tag or record.get('pinned_ref') != tag + '@' + descriptor['digest']
             or len(raw) != descriptor['size']
             or 'sha256:' + hashlib.sha256(raw).hexdigest() != descriptor['digest']):
-        raise ValueError('Registry manifest or pinned repository integrity mismatch')
+        raise ValueError('镜像注册清单的 manifest 或锁定仓库的完整性不匹配')
     manifest = json.loads(raw)
     if manifest.get('schemaVersion') != 2 or not isinstance(manifest.get('layers'), list):
-        raise ValueError('Expected an OCI/Docker schema-2 image manifest')
+        raise ValueError('需要 OCI/Docker schema-2 镜像 manifest')
     for item in [manifest['config'], *manifest['layers']]:
         _descriptor(item)
     config = record['image_config']
     if (config.get('digest') != manifest['config']['digest'] or config.get('size') != manifest['config']['size']
             or config.get('architecture') != 'amd64' or config.get('os') != 'linux'
             or not isinstance(config.get('rootfs_diff_ids'), list)):
-        raise ValueError('Registry config is not the pinned linux/amd64 image')
+        raise ValueError('镜像注册清单配置并非锁定的 linux/amd64 镜像')
     return record, manifest, hashlib.sha256(raw_registry).hexdigest()
 
 
@@ -156,7 +157,7 @@ def verify_official(record, image):
     if (not image or image.get('Architecture') != 'amd64' or image.get('Os') != 'linux'
             or image.get('Descriptor', {}).get('digest') != record['amd64_manifest']['digest']
             or image.get('RootFS', {}).get('Layers') != record['image_config']['rootfs_diff_ids']):
-        raise ValueError('Docker official image differs from pinned descriptor or RootFS')
+        raise ValueError('Docker 官方镜像与锁定的描述符或 RootFS 不一致')
 
 
 def verify_agent(record, image):
@@ -165,7 +166,7 @@ def verify_agent(record, image):
             or image.get('RootFS', {}).get('Layers', [])[:len(base)] != base
             or any(item.lower().startswith(('http_proxy=', 'https_proxy=', 'all_proxy='))
                    for item in image.get('Config', {}).get('Env', []))):
-        raise ValueError('Agent image base/architecture/proxy environment is invalid')
+        raise ValueError('Agent 镜像的基础镜像、架构或代理环境无效')
 
 
 def image_summary(image):
@@ -173,8 +174,8 @@ def image_summary(image):
 
 
 def agent_recipe(record, apt_mirror, budget):
-    if apt_mirror not in (None, APT_MIRROR):
-        raise ValueError('Unsupported APT mirror')
+    if apt_mirror is not None and apt_mirror not in APT_MIRRORS:
+        raise ValueError('不支持此 APT 镜像源')
     binary = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())
     fields = {'version': 'agent-image-recipe-v1', 'official_image': record['pinned_ref'],
               'dockerfile_sha256': digest(ROOT / 'docker/swebench-agent/Dockerfile', budget),
@@ -188,7 +189,7 @@ def recipe_matches(image, recipe):
 
 
 class AptFailureDetector:
-    """Recognize only APT fetch diagnostics, including BuildKit's two-line Err format."""
+    """仅识别 APT 获取诊断，包括 BuildKit 的两行 Err 格式。"""
     def __init__(self):
         self.pending_step = None
 
@@ -218,7 +219,7 @@ class AptFailureDetector:
 
 
 def _cancel_group(process):
-    """The build client owns a fresh process group; never signal a parent/shared group."""
+    """构建客户端拥有独立的新进程组；绝不向父进程组或共享进程组发送信号。"""
     result = {'process_group': process.pid, 'term_sent': False, 'kill_sent': False}
     try:
         os.killpg(process.pid, signal.SIGTERM)
@@ -233,8 +234,8 @@ def _cancel_group(process):
         except ProcessLookupError:
             break
         except PermissionError:
-            # macOS can briefly report EPERM while a signalled child is exiting.
-            # Treat this as still present, poll/reap it, and keep the bounded wait.
+            # 收到信号的子进程正在退出时，macOS 可能短暂报告 EPERM。
+            # 此时仍视为进程存在，继续轮询和回收，并保持等待时限。
             pass
         time.sleep(.05)
     else:
@@ -256,10 +257,10 @@ def _cancel_group(process):
 
 @contextmanager
 def _cleanup_signals(error):
-    """Defer process-wide control signals until bounded child cleanup completes.
+    """将进程级控制信号推迟到有时限的子进程清理完成后处理。
 
-    Blocking only the main thread is insufficient when the heartbeat can receive
-    the signal: Python still runs that signal's handler on the main thread.
+    当心跳线程也能接收信号时，仅阻塞主线程并不足够：
+    Python 仍会在主线程执行该信号的处理函数。
     """
     watched = (signal.SIGALRM, signal.SIGINT, signal.SIGTERM)
     previous = {item: signal.getsignal(item) for item in watched}
@@ -278,8 +279,8 @@ def _cleanup_signals(error):
         for item, handler in previous.items():
             signal.signal(item, handler)
         if error is not None:
-            # The original failure remains authoritative; record later stop
-            # requests instead of letting them replace it or interrupt reaping.
+            # 原始失败仍是判定依据；记录后续停止
+            # 请求，不让这些请求替换原始失败或中断回收。
             error.deferred_signals = [signal.Signals(item).name for item in pending]
         else:
             if remaining:
@@ -296,7 +297,7 @@ def _cleanup_signals(error):
 
 
 def run_build(args, budget, log):
-    """Stop a failed APT fetch immediately; always cancel owned children on interruption."""
+    """立即停止失败的 APT 获取；中断时始终取消所拥有的子进程。"""
     budget.remaining()
     process = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
@@ -326,7 +327,7 @@ def run_build(args, budget, log):
                     if kind:
                         raise AptFetchError(kind)
                 if len(pending) > 1_000_000:
-                    pending = b''  # An unbounded non-APT log line is not a fetch diagnostic.
+                    pending = b''  # 长度无界且不属于 APT 的日志行不视为获取诊断。
             if pending:
                 kind = detector.feed(pending.decode('utf-8', errors='replace'))
                 if kind:
@@ -347,7 +348,7 @@ def run_build(args, budget, log):
 
 
 def run_command(args, budget, log=None, *, capture=False):
-    """A child can use only the remaining total budget; a timeout is never retried."""
+    """子进程只能使用剩余总预算；超时后绝不重试。"""
     options = {'cwd': ROOT, 'stdin': subprocess.DEVNULL, 'text': True, 'timeout': budget.remaining()}
     if capture:
         result = subprocess.run(args, capture_output=True, **options)
@@ -365,21 +366,21 @@ def inspect_image(reference, budget):
     if result.returncode:
         if 'No such image' in result.stderr:
             return None
-        raise RuntimeError('Docker image inspection failed; stop preparation')
+        raise RuntimeError('Docker 镜像检查失败；停止准备')
     return json.loads(result.stdout)[0]
 
 
 def reuse_blob(destination, item, directories, budget):
     if destination.exists():
         if destination.stat().st_size != item['size'] or digest(destination, budget) != item['digest']:
-            raise ValueError('Existing destination blob is corrupt; refusing to replace it')
+            raise ValueError('目标位置已有 blob 已损坏；拒绝替换')
         return destination
     for directory in directories:
         source = Path(directory) / item['digest'][7:]
         if not source.exists():
             continue
         if source.stat().st_size != item['size'] or digest(source, budget) != item['digest']:
-            raise ValueError('Existing reusable blob failed checksum validation')
+            raise ValueError('已有可复用 blob 未通过校验')
         os.link(source, destination)
         return source
     return None
@@ -388,7 +389,7 @@ def reuse_blob(destination, item, directories, budget):
 class _Redirect(HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, message, headers, newurl):
         if urlsplit(newurl).scheme != 'https':
-            raise ValueError('Registry redirect must use HTTPS')
+            raise ValueError('镜像仓库重定向必须使用 HTTPS')
         redirected = super().redirect_request(request, fp, code, message, headers, newurl)
         if redirected is not None and urlsplit(request.full_url).netloc != urlsplit(newurl).netloc:
             redirected.remove_header('Authorization')
@@ -406,7 +407,7 @@ class _Response:
         self.response.close()
 
     def raise_for_status(self):
-        pass  # urllib raises HTTPError before constructing this wrapper.
+        pass  # urllib 会在构造此包装器之前抛出 HTTPError。
 
     def iter_content(self, size):
         return iter(lambda: self.response.read(size), b'')
@@ -423,7 +424,7 @@ class _Session:
 def download_blob(session, repository, token, item, destination, budget, errors):
     partial = destination.with_suffix('.part')
     if partial.is_symlink() or (partial.exists() and partial.stat().st_size > item['size']):
-        raise ValueError('Invalid partial blob; refusing to replace it')
+        raise ValueError('未完成的 blob 无效；拒绝替换')
     while not partial.exists() or partial.stat().st_size < item['size']:
         start = partial.stat().st_size if partial.exists() else 0
         end = min(start + CHUNK_BYTES, item['size']) - 1
@@ -440,23 +441,23 @@ def download_blob(session, repository, token, item, destination, budget, errors)
                     if response.status_code == 206:
                         expected = f'bytes {offset}-{end}/{item["size"]}'
                         if response.headers.get('Content-Range') != expected:
-                            raise ValueError('Registry returned an unexpected Content-Range')
+                            raise ValueError('镜像仓库返回了非预期的 Content-Range')
                         length = end - offset + 1
                     elif response.status_code == 200 and offset == 0:
                         length = item['size']
                     else:
-                        raise ValueError('Registry ignored a nonzero byte-range request')
+                        raise ValueError('镜像仓库忽略了非零起点的字节区间请求')
                     count = 0
                     with partial.open('ab') as stream:
                         for chunk in response.iter_content(1024 * 1024):
                             budget.remaining()
                             count += len(chunk)
                             if count > length:
-                                raise ValueError('Response exceeds the pinned blob/range size')
+                                raise ValueError('响应超出锁定的 blob 或字节区间大小')
                             stream.write(chunk)
                             budget.progress['bytes'] += len(chunk)
                     if count != length:
-                        raise URLError('Incomplete blob range')
+                        raise URLError('blob 字节区间不完整')
                 break
             except (URLError, ConnectionError, OSError, IncompleteRead) as exc:
                 if isinstance(exc, PreparationTimeout):
@@ -469,7 +470,7 @@ def download_blob(session, repository, token, item, destination, budget, errors)
                     raise
                 time.sleep(min(.25, budget.remaining()))
     if partial.stat().st_size != item['size'] or digest(partial, budget) != item['digest']:
-        raise ValueError('Downloaded blob checksum mismatch; not publishing it')
+        raise ValueError('下载的 blob 校验值不匹配；不予发布')
     partial.replace(destination)
 
 
@@ -482,15 +483,16 @@ def ready_archive(record, registry_sha, budget):
             continue
         path = Path(report['archive_path'])
         if not path.is_absolute() or not path.resolve().is_relative_to(ROOT / '.cache'):
-            raise ValueError('Ready OCI archive must be inside the local cache')
+            raise ValueError('就绪的 OCI 归档必须位于本地缓存内')
         if path.stat().st_size != report['archive_bytes'] or digest(path, budget) != report['archive_sha256']:
-            raise ValueError('Ready OCI archive checksum mismatch')
+            raise ValueError('就绪的 OCI 归档校验值不匹配')
         return path, {'path': str(report_path), 'sha256': digest(report_path, budget),
                       'archive_sha256': report['archive_sha256']}
     return None, None
 
 
-def build_archive(record, manifest, output, proxy_url, budget, audit):
+def build_layout(record, manifest, output, proxy_url, budget, audit):
+    """在生成任何导入输入前，校验全部缓存或下载的 blob。"""
     cache = ROOT / '.cache/harness-images/blobs/sha256'
     cache.mkdir(parents=True, exist_ok=True)
     reuse = sorted(ROOT.glob('.cache/oci*/blobs/sha256'))
@@ -518,7 +520,7 @@ def build_archive(record, manifest, output, proxy_url, budget, audit):
     config = json.loads(paths[-1].read_text())
     if (config.get('architecture') != 'amd64' or config.get('os') != 'linux'
             or config.get('rootfs', {}).get('diff_ids') != record['image_config']['rootfs_diff_ids']):
-        raise ValueError('Downloaded config disagrees with the pinned registry metadata')
+        raise ValueError('下载的配置与锁定的镜像注册元数据不一致')
     layout = output / 'oci-layout.json'
     layout.write_text('{"imageLayoutVersion":"1.0.0"}\n')
     index = output / 'oci-index.json'
@@ -529,40 +531,154 @@ def build_archive(record, manifest, output, proxy_url, budget, audit):
         'annotations': {'org.opencontainers.image.ref.name': record['tag_ref']}}]}) + '\n')
     manifest_path = output / 'oci-manifest.json'
     manifest_path.write_text(descriptor['raw_json'])
+    return [(layout, 'oci-layout'), (index, 'index.json'),
+            (manifest_path, 'blobs/sha256/' + descriptor['digest'][7:]),
+            *((p, 'blobs/sha256/' + p.name) for p in paths)]
+
+
+def build_archive(record, manifest, output, proxy_url, budget, audit):
+    members = build_layout(record, manifest, output, proxy_url, budget, audit)
     archive = output / 'official.oci.tar'
     if archive.exists():
-        raise FileExistsError('Refusing to replace an existing OCI archive')
+        raise FileExistsError('拒绝替换已有 OCI 归档')
     with tarfile.open(archive, 'w') as target:
-        for path, name in [(layout, 'oci-layout'), (index, 'index.json'),
-                           (manifest_path, 'blobs/sha256/' + descriptor['digest'][7:]),
-                           *((p, 'blobs/sha256/' + p.name) for p in paths)]:
+        for path, name in members:
             budget.remaining()
             target.add(path, arcname=name, recursive=False)
     audit['archive_sha256'] = digest(archive, budget)
     return archive
 
 
+def stream_archive(members, args, budget, log, audit):
+    """通过有界管道发送 tar 字节；保留 blob 和流式审计记录。
+
+    持续排空子进程输出但不写入日志：导入客户端的诊断可能含有凭据。
+    非阻塞 stdin 确保即使客户端停止消费输入或填满输出管道，
+    取消与截止时间仍能生效。
+    """
+    budget.remaining()
+    value = hashlib.sha256()
+    audit.update(stream_completed=False, stream_bytes=0, stream_output_bytes=0)
+    with Path(log).open('a') as stream, selectors.DefaultSelector() as watcher:
+        process = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, start_new_session=True, bufsize=0)
+        error, reading = None, True
+        def pump(data=None):
+            nonlocal reading
+            for key, _ in watcher.select(min(.25, budget.remaining())):
+                if key.fileobj is process.stdout:
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    audit['stream_output_bytes'] += len(chunk)
+                    if not chunk:
+                        watcher.unregister(process.stdout)
+                        reading = False
+                elif data is not None:
+                    try:
+                        count = os.write(process.stdin.fileno(), data)
+                    except BlockingIOError:
+                        continue
+                    value.update(data[:count])
+                    audit['stream_bytes'] += count
+                    data = data[count:]
+            return data
+        class Writer:
+            failure = None
+            def write(self, data):
+                if self.failure is not None:
+                    raise self.failure
+                try:
+                    remaining = memoryview(data)
+                    while remaining:
+                        budget.remaining()
+                        if process.poll() is not None:
+                            raise RuntimeError('OCI 流读取进程在导入完成前退出')
+                        remaining = pump(remaining)
+                    return len(data)
+                except BaseException as exc:
+                    # tarfile 会在异常展开期间关闭或刷新流。
+                    # 绝不在该关闭路径中重试已取消或失败的写入。
+                    self.failure = exc
+                    raise
+        try:
+            stream.write(json.dumps({'started_at': now(), 'operation': 'oci_stream_import',
+                                     'process_group': process.pid}) + '\n')
+            stream.flush()
+            os.set_blocking(process.stdin.fileno(), False)
+            os.set_blocking(process.stdout.fileno(), False)
+            watcher.register(process.stdout, selectors.EVENT_READ)
+            watcher.register(process.stdin, selectors.EVENT_WRITE)
+            writer = Writer()
+            with tarfile.open(fileobj=writer, mode='w|', bufsize=1024 * 1024) as target:
+                try:
+                    for path, name in members:
+                        budget.remaining()
+                        target.add(path, arcname=name, recursive=False)
+                except BaseException as exc:
+                    writer.failure = exc
+                    raise
+            watcher.unregister(process.stdin)
+            process.stdin.close()
+            while reading or process.poll() is None:
+                pump()
+            if process.wait(timeout=budget.remaining()):
+                raise RuntimeError('Docker OCI 流式导入失败')
+            budget.remaining()
+            audit['stream_completed'] = True
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            with _cleanup_signals(error):
+                audit['stream_sha256'] = 'sha256:' + value.hexdigest()
+                if error is not None or process.poll() is None:
+                    cleanup = _cancel_group(process)
+                    stream.write(json.dumps({'owned_process_cleanup': cleanup}) + '\n')
+                    if error is not None:
+                        error.owned_process_cleanup = cleanup
+                process.stdin.close()
+                process.stdout.close()
+                stream.write(json.dumps({key: audit[key] for key in (
+                    'stream_sha256', 'stream_bytes', 'stream_completed', 'stream_output_bytes')}) + '\n')
+                stream.flush()
+
+
 def _cache_records(budget):
     result = run_command(['docker', 'buildx', 'du', '--format', 'json'], budget, capture=True)
     if result.returncode:
-        raise RuntimeError('Cannot record build cache ownership')
+        raise RuntimeError('无法记录构建缓存的归属')
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
 
-def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890', timeout=600, *, apt_mirror=None):
+def restore_cached_agent(reference, store, output, recipe, budget):
+    """优先恢复完全匹配的已归档 Agent，再考虑通过 APT 重新构建。"""
+    if store is None:
+        return None
+    path = Path(store) / 'records' / (hashlib.sha256(reference.encode()).hexdigest() + '.json')
+    if not path.exists():
+        return None
+    from harness.runtime.image_store import restore_image
+    restore_image(reference, store, output, timeout=budget.remaining())
+    agent = inspect_image(reference, budget)
+    if agent is None or not recipe_matches(agent, recipe):
+        raise ValueError('冷存储中的 Agent 镜像构建配方不一致；拒绝自动重建')
+    return agent
+
+
+def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890', timeout=600, *,
+            apt_mirror=None, stream_import=False, image_store=None):
     budget = Budget(timeout)
     record, manifest, registry_sha = load_record(registry_path, instance_id)
     recipe = agent_recipe(record, apt_mirror, budget)
     parsed = urlsplit(proxy_url)
     if (parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1') or parsed.username
             or parsed.password or parsed.path or parsed.query or parsed.fragment):
-        raise ValueError('Image preparation requires a credential-free local HTTP proxy')
+        raise ValueError('镜像准备需要不含凭据的本地 HTTP 代理')
     port = parsed.port
     if port is None:
-        raise ValueError('Local proxy port is required')
+        raise ValueError('必须提供本地代理端口')
     output = Path(output).resolve()
     if output.is_relative_to(ROOT / 'data'):
-        raise ValueError('Image preparation cannot write inside datasets')
+        raise ValueError('镜像准备不能写入数据集目录')
     output.mkdir(parents=True, exist_ok=True)
     number = 1
     while (output / f'image-preparation-{number:03}.json').exists():
@@ -572,11 +688,11 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
              'started_at': now(), 'status': 'preparing', 'timeout_seconds': timeout,
              'registry_sha256': registry_sha, 'pinned_ref': record['pinned_ref'],
              'proxy_url': proxy_url, 'network_errors': [], 'blobs': [], 'created_cache_ids': [],
-             'build_recipe': recipe}
+             'build_recipe': recipe, 'stream_import_requested': stream_import}
     images_path = output / 'images.json'
     old = json.loads(images_path.read_text()) if images_path.exists() else {}
     if old.get('pinned_ref', record['pinned_ref']) != record['pinned_ref']:
-        raise ValueError('Existing image record belongs to a different pin')
+        raise ValueError('已有镜像记录对应其他锁定版本')
     def stage(name):
         budget.progress['stage'] = audit['stage'] = name
         save(audit_path, audit)
@@ -596,13 +712,22 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
                 archive, previous = ready_archive(record, registry_sha, budget)
                 if previous:
                     audit['reused_archive'] = previous
+                elif stream_import:
+                    audit['import_mode'] = 'stream'
+                    stage('prepare_blobs')
+                    members = build_layout(record, manifest, output, proxy_url, budget, audit)
+                    stage('import_stream')
+                    stream_archive(members, ['docker', 'load', '--platform', 'linux/amd64'],
+                                   budget, output / 'image-import.log', audit)
                 else:
                     archive = build_archive(record, manifest, output, proxy_url, budget, audit)
-                stage('import_archive')
-                result = run_command(['docker', 'load', '--platform', 'linux/amd64', '-i', str(archive)],
-                                     budget, output / 'image-import.log')
-                if result.returncode:
-                    raise RuntimeError('Docker OCI import failed')
+                if archive is not None:
+                    audit['import_mode'] = 'archive'
+                    stage('import_archive')
+                    result = run_command(['docker', 'load', '--platform', 'linux/amd64', '-i', str(archive)],
+                                         budget, output / 'image-import.log')
+                    if result.returncode:
+                        raise RuntimeError('Docker OCI 导入失败')
                 official = inspect_image(record['pinned_ref'], budget)
             verify_official(record, official)
             stage('inspect_agent')
@@ -611,12 +736,16 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
             if agent is not None and not recipe_matches(agent, recipe):
                 audit['cached_agent_rejected'] = 'build_recipe_or_mirror_mismatch'
                 agent = None
+            if agent is None and image_store is not None:
+                stage('restore_cached_agent')
+                agent = restore_cached_agent(agent_tag, image_store, output, recipe, budget)
+                audit['agent_restored_from_cold_store'] = agent is not None
             if agent is None:
                 stage('build_agent')
                 binary = ROOT / '.cache/agent-binary-context/usr/local/bin/openhands-agent-server'
                 source = json.loads((ROOT / 'config/swebench-agent-binary.json').read_text())
                 if digest(binary, budget) != 'sha256:' + source['binary_sha256']:
-                    raise ValueError('Local OpenHands binary differs from pinned source')
+                    raise ValueError('本地 OpenHands 二进制文件与锁定来源不一致')
                 before = {row['ID'] for row in _cache_records(budget)}
                 audit['build_cache_before_ids'] = sorted(before)
                 save(audit_path, audit)
@@ -633,11 +762,11 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
                 audit['created_cache_ids'] = sorted(set(old.get('created_cache_ids', [])) | set(added))
                 save(images_path, dict(old, pinned_ref=record['pinned_ref'], created_cache_ids=audit['created_cache_ids']))
                 if result.returncode:
-                    raise RuntimeError('Agent image build failed')
+                    raise RuntimeError('Agent 镜像构建失败')
                 agent = inspect_image(agent_tag, budget)
             verify_agent(record, agent)
             if not recipe_matches(agent, recipe):
-                raise ValueError('Prepared Agent image lacks the expected recipe/mirror labels')
+                raise ValueError('准备好的 Agent 镜像缺少预期的构建配方或镜像源标签')
             budget.remaining()
             images = {'pinned_ref': record['pinned_ref'], 'official': image_summary(official),
                       'agent': image_summary(agent), 'agent_image_tag': agent_tag,
@@ -648,7 +777,7 @@ def prepare(registry_path, instance_id, output, proxy_url='http://127.0.0.1:7890
             stage('ready')
     except BaseException as exc:
         audit.update(status='needs_investigation', error_type=type(exc).__name__,
-                     note='No automatic whole-task retry. Docker daemon completion may need inspection after interruption.')
+                     note='不会自动重试整个任务。中断后可能需要检查 Docker 守护进程是否完成操作。')
         if isinstance(exc, AptFetchError):
             audit['apt_error_kind'] = exc.kind
         if hasattr(exc, 'owned_process_cleanup'):
@@ -672,11 +801,14 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--proxy-url', default='http://127.0.0.1:7890')
     parser.add_argument('--timeout', type=float, default=600)
-    parser.add_argument('--apt-mirror', choices=[APT_MIRROR])
+    parser.add_argument('--apt-mirror', choices=APT_MIRRORS)
+    parser.add_argument('--stream-import', action='store_true',
+                        help='将已校验的 OCI blob 流式导入 Docker，不生成新的完整 tar')
+    parser.add_argument('--image-store', type=Path, help='构建前先从本地恢复已归档的 Agent 镜像')
     args = parser.parse_args()
     try:
         result = prepare(args.registry, args.instance_id, args.output, args.proxy_url, args.timeout,
-                         apt_mirror=args.apt_mirror)
+                         apt_mirror=args.apt_mirror, stream_import=args.stream_import, image_store=args.image_store)
     except (Exception, KeyboardInterrupt) as exc:
         print(json.dumps({'status': 'needs_investigation', 'error_type': type(exc).__name__}), flush=True)
         return 1

@@ -1,4 +1,4 @@
-"""Judge boundary tests use synthetic traces, never human/gold labels."""
+"""Judge 边界测试使用合成轨迹，不使用人工标签或黄金标签。"""
 
 from copy import deepcopy
 import importlib
@@ -217,9 +217,33 @@ class JudgePromptTests(unittest.TestCase):
         request = self.build()
         self.assertFalse(request['projection']['needs_review'])
         self.assertTrue(self.parse(response(), projection=request['projection'])['trace_assessment']['complete_for_scoring'])
-        # An explicit empty TextContent is a normal command with no stdout.
+        # 显式空 TextContent 表示命令正常执行且无标准输出。
         self.events[2]['observation']['content'][0]['text'] = ''
         self.assertFalse(self.build()['projection']['needs_review'])
+
+    def test_sdk_validation_rejection_preserves_bindings_and_survives_projection_replay(self):
+        self.events[1].update(source='agent', action=None)
+        self.events[2] = {'id': 'e1', 'kind': 'AgentErrorEvent', 'source': 'agent', 'parent_id': 'a1',
+                          'tool_name': 'terminal', 'tool_call_id': 't1',
+                          'error': "Error validating tool 'terminal': Unterminated string. Arguments: unparseable JSON",
+                          'classification': {'kind': 'agent_action', 'retryable': True, 'user_action': 'retry'}}
+        request = self.build()
+        projection = request['projection']
+        projected_error = projection['events'][2]
+        self.assertEqual(projected_error.get('parent_id'), 'a1')
+        self.assertEqual(projected_error.get('tool_name'), 'terminal')
+        self.assertEqual(projected_error.get('tool_call_id'), 't1')
+        self.assertFalse(projection['needs_review'], projection['issues'])
+        replay = analyze_trace(projection['events'])
+        self.assertTrue(replay['integrity']['structurally_valid'], replay['integrity']['issues'])
+        self.assertEqual(replay['counts'].get('ObservationEvent', 0), 0)
+        self.assertTrue(self.parse(response(), projection=projection)['trace_assessment']['complete_for_scoring'])
+        for field in ('parent_id', 'tool_name', 'tool_call_id', 'source'):
+            with self.subTest(missing_binding=field):
+                damaged = deepcopy(projection)
+                damaged['events'][2].pop(field)
+                with self.assertRaises(ValueError):
+                    self.parse(response(), projection=damaged)
 
     def test_missing_or_clipped_terminal_content_and_forged_projection_do_not_bypass_gaps(self):
         baseline = deepcopy(self.events[2]['observation'])
@@ -300,7 +324,7 @@ class JudgePromptTests(unittest.TestCase):
                 self.parse(bad, projection=self.build()['projection'])
         self.events.append({'id': '1234abcd-aaaa-4bbb-8ccc-ddddeeeeffff', 'kind': 'MessageEvent',
                             'llm_message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'A visible update.'}]}})
-        with self.assertRaisesRegex(ValueError, 'ambiguous|unique'):
+        with self.assertRaisesRegex(ValueError, '歧义|唯一'):
             self.parse(value, projection=self.build()['projection'])
 
 

@@ -1,4 +1,4 @@
-"""Round-A materials use synthetic local records; no model or Docker calls."""
+"""A 轮材料使用本地合成记录，不调用模型或 Docker。"""
 import hashlib
 import importlib
 import importlib.util
@@ -91,7 +91,7 @@ class RoundAMaterialsTests(unittest.TestCase):
             self.assertNotIn('round-b.jsonl', contents)
             self.assertTrue(case['official_logs'])
             self.assertEqual(before, {str(p): p.read_bytes() for p in run.rglob('*') if p.is_file()})
-            # Relocated generated workflow retains valid provenance after staging rename.
+            # 暂存目录重命名后，迁移的生成工作流仍保有有效来源记录。
             manifest = json.loads((root / 'materials/workflow/manifest.json').read_text())
             for path, wanted in manifest['source_files_sha256'].items():
                 self.assertEqual(hashlib.sha256(Path(path).read_bytes()).hexdigest(), wanted)

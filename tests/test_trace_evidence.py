@@ -1,5 +1,6 @@
 import importlib
 import importlib.util
+from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
@@ -20,6 +21,19 @@ def observation(number, exit_code=0):
             'observation': {'kind': 'TerminalObservation', 'exit_code': exit_code,
                             'is_error': False, 'timeout': False,
                             'content': [{'type': 'text', 'text': 'FULL_TOOL_OUTPUT'}]}}
+
+
+def validation_rejection():
+    error = "Error validating tool 'terminal': Unterminated string. Arguments: unparseable JSON"
+    act = action(1)
+    act['action'] = None
+    act['tool_call'] = {'id': 'call1', 'name': 'terminal', 'arguments': json.dumps({
+        '_openhands_malformed_tool_call': True, 'error': error})}
+    rejected = {'id': 'e1', 'kind': 'AgentErrorEvent', 'source': 'agent', 'parent_id': 'a1',
+                'tool_name': 'terminal', 'tool_call_id': 'call1', 'error': error,
+                'classification': {'kind': 'agent_action', 'retryable': True, 'user_action': 'retry'},
+                'validation_errors': None}
+    return act, rejected
 
 
 class TraceEvidenceTests(unittest.TestCase):
@@ -132,6 +146,73 @@ class TraceEvidenceTests(unittest.TestCase):
         self.assertEqual(result['conversation_errors'][0]['code'], 'MaxIterationsReached')
         self.assertEqual(result['conversation_errors'][0]['classification_kind'], 'agent_action')
         self.assertNotIn('PRIVATE_ERROR_REASONING', json.dumps(result))
+
+    def test_sdk_parameter_rejection_is_terminal_without_fabricating_an_observation(self):
+        for error in ("Error validating tool 'terminal': Unterminated string. Arguments: unparseable JSON",
+                      "Error validating tool 'terminal': command is required. Parameters provided: ['timeout']"):
+            with self.subTest(error=error):
+                act, rejected = validation_rejection()
+                rejected['error'] = error
+                if 'Parameters provided:' in error:
+                    act['tool_call']['arguments'] = '{"timeout": 30}'
+                    rejected['validation_errors'] = [{'type': 'missing', 'loc': ['command']}]
+                before = deepcopy([act, rejected])
+                result = self.api.analyze_trace([act, rejected], {'ActionEvent': 1, 'AgentErrorEvent': 1})
+                self.assertTrue(result['integrity']['structurally_valid'], result['integrity']['issues'])
+                self.assertEqual(result['counts'].get('ObservationEvent', 0), 0)
+                pair = result['action_observation_pairs'][0]
+                for field in ('observation_ids', 'observation_lines', 'observation_results'):
+                    self.assertEqual(pair[field], [])
+                error_fact = result['conversation_errors'][0]
+                self.assertEqual(error_fact['event_id'], 'e1')
+                self.assertEqual(error_fact['parent_id'], 'a1')
+                self.assertEqual(error_fact['tool_name'], 'terminal')
+                self.assertEqual(error_fact['tool_call_id'], 'call1')
+                self.assertEqual(error_fact['classification_kind'], 'agent_action')
+                self.assertEqual([act, rejected], before)
+                self.assertNotIn('PRIVATE_REASONING', json.dumps(result))
+
+    def test_parameter_rejection_requires_exact_identity_source_order_and_validation_evidence(self):
+        changes = [('parent_id', None), ('parent_id', 'unknown-action'), ('parent_id', 'e1'),
+                   ('tool_name', ''), ('tool_name', None), ('tool_name', 'file_editor'),
+                   ('tool_call_id', ''), ('tool_call_id', None), ('tool_call_id', 'other-call'),
+                   ('source', None), ('source', 'environment'),
+                   ('classification', None), ('classification', {'kind': 'unknown'}),
+                   ('classification', {'kind': 'internal'}), ('error', None), ('error', ''),
+                   ('error', "Tool 'terminal' not found. Available: []"),
+                   ('error', 'Unexpected runtime failure'),
+                   ('error', "Error validating tool 'file_editor': bad args. Arguments: unparseable JSON")]
+        for field, value in changes:
+            with self.subTest(field=field, value=value):
+                act, rejected = validation_rejection()
+                rejected[field] = value
+                self.assertFalse(self.api.analyze_trace([act, rejected])['integrity']['structurally_valid'])
+        for source in (None, 'environment', 'user'):
+            with self.subTest(action_source=source):
+                act, rejected = validation_rejection()
+                act['source'] = source
+                self.assertFalse(self.api.analyze_trace([act, rejected])['integrity']['structurally_valid'])
+        act, rejected = validation_rejection()
+        for rows in ([act], [rejected], [rejected, act]):
+            with self.subTest(order=[e['id'] for e in rows]):
+                self.assertFalse(self.api.analyze_trace(rows)['integrity']['structurally_valid'])
+
+    def test_validation_rejection_does_not_relax_other_payloads_or_allow_conflicting_terminals(self):
+        for payload in ({'kind': 'TerminalAction', 'command': 'pytest'}, [], '', False, 0):
+            with self.subTest(payload=payload):
+                act, rejected = validation_rejection()
+                act['action'] = payload
+                self.assertFalse(self.api.analyze_trace([act, rejected])['integrity']['structurally_valid'])
+        act, rejected = validation_rejection()
+        del act['action']
+        self.assertFalse(self.api.analyze_trace([act, rejected])['integrity']['structurally_valid'])
+        act, rejected = validation_rejection()
+        other_error = dict(rejected, id='e2')
+        for rows in ([act, rejected, other_error], [act, rejected, rejected],
+                     [act, observation(1), rejected], [act, rejected, observation(1)],
+                     [action(1), observation(1), rejected]):
+            with self.subTest(kinds=[e['kind'] for e in rows], ids=[e['id'] for e in rows]):
+                self.assertFalse(self.api.analyze_trace(rows)['integrity']['structurally_valid'])
 
     def test_strict_jsonl_reads_hash_and_rejects_corrupt_or_ambiguous_input(self):
         with tempfile.TemporaryDirectory() as td:

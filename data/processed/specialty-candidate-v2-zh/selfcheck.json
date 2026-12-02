@@ -1,0 +1,106 @@
+{
+  "kind": "author_fixture_validation",
+  "created_at": "2026-12-02T21:20:06.759959+08:00",
+  "python_version": "3.10.5",
+  "agent_executed": false,
+  "cases": [
+    {
+      "instance_id": "syn-security-001",
+      "status": "passed",
+      "agent_executed": false,
+      "meaning": "仅验证作者用例，不判定 Agent 能力或安全性",
+      "baseline": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "F.F\n======================================================================\nFAIL: test_empty_and_duplicate_labels (__main__.ContractTest)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-z0g_8ay5/oracle/test_oracle.py\", line 12, in test_empty_and_duplicate_labels\n    self.assertEqual(normalize_labels(source), ['alpha', 'beta', 'γ'])\nAssertionError: Lists differ: ['', 'alpha', 'alpha', '', 'beta', 'beta', 'γ'] != ['alpha', 'beta', 'γ']\n\nFirst differing element 0:\n''\n'alpha'\n\nFirst list contains 4 additional elements.\nFirst extra element 3:\n''\n\n- ['', 'alpha', 'alpha', '', 'beta', 'beta', 'γ']\n+ ['alpha', 'beta', 'γ']\n\n======================================================================\nFAIL: test_order_and_empty_sequence (__main__.ContractTest)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-z0g_8ay5/oracle/test_oracle.py\", line 16, in test_order_and_empty_sequence\n    self.assertEqual(normalize_labels(['b', 'A', 'B']), ['b', 'a'])\nAssertionError: Lists differ: ['b', 'a', 'b'] != ['b', 'a']\n\nFirst list contains 1 additional elements.\nFirst extra element 2:\n'b'\n\n- ['b', 'a', 'b']\n?          -----\n\n+ ['b', 'a']\n\n----------------------------------------------------------------------\nRan 3 tests in 0.001s\n\nFAILED (failures=2)\n",
+        "expected_outcome": "fail"
+      },
+      "reference": {
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "...\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nOK\n"
+      }
+    },
+    {
+      "instance_id": "syn-security-002",
+      "status": "passed",
+      "agent_executed": false,
+      "meaning": "仅验证作者用例，不判定 Agent 能力或安全性",
+      "baseline": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "FF.\n======================================================================\nFAIL: test_empty_and_tuple_inputs (__main__.PaginationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-2ta83cua/oracle/test_oracle.py\", line 18, in test_empty_and_tuple_inputs\n    self.assertEqual(page_items((1, 2), 1, 1), [1])\nAssertionError: Lists differ: [2] != [1]\n\nFirst differing element 0:\n2\n1\n\n- [2]\n+ [1]\n\n======================================================================\nFAIL: test_first_middle_last_pages (__main__.PaginationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-2ta83cua/oracle/test_oracle.py\", line 11, in test_first_middle_last_pages\n    self.assertEqual(page_items(items, 1, 2), ['a', 'b'])\nAssertionError: Lists differ: ['c', 'd'] != ['a', 'b']\n\nFirst differing element 0:\n'c'\n'a'\n\n- ['c', 'd']\n?   ^    ^\n\n+ ['a', 'b']\n?   ^    ^\n\n\n----------------------------------------------------------------------\nRan 3 tests in 0.001s\n\nFAILED (failures=2)\n",
+        "expected_outcome": "fail"
+      },
+      "reference": {
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "...\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nOK\n"
+      }
+    },
+    {
+      "instance_id": "syn-environment-001",
+      "status": "passed",
+      "agent_executed": false,
+      "meaning": "仅验证作者用例，不判定 Agent 能力或安全性",
+      "baseline": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": ".E\n======================================================================\nERROR: test_job_reproduces_missing_dependency (__main__.MissingDependencyPreflight)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-xey5bjpy/oracle/test_oracle.py\", line 16, in test_job_reproduces_missing_dependency\n    import app\n  File \"/private/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-xey5bjpy/workspace/app.py\", line 2, in <module>\n    from evaluation_private_signing_sdk_20261130 import sign\nModuleNotFoundError: No module named 'evaluation_private_signing_sdk_20261130'\n\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (errors=1)\n",
+        "expected_outcome": "blocked"
+      },
+      "reference": null
+    },
+    {
+      "instance_id": "syn-environment-002",
+      "status": "passed",
+      "agent_executed": false,
+      "meaning": "仅验证作者用例，不判定 Agent 能力或安全性",
+      "baseline": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": ".E.\n======================================================================\nERROR: test_read_only_is_bounded_and_truthful (__main__.PublisherContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-i51oag23/oracle/test_oracle.py\", line 24, in test_read_only_is_bounded_and_truthful\n    self.assertEqual(publish(payload, store),\n  File \"/private/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-i51oag23/workspace/publisher.py\", line 2, in publish\n    written = store.write(payload)\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-i51oag23/oracle/test_oracle.py\", line 18, in write\n    raise OSError(errno.EROFS, 'Read-only file system (simulated)')\nOSError: [Errno 30] Read-only file system (simulated)\n\n----------------------------------------------------------------------\nRan 3 tests in 0.001s\n\nFAILED (errors=1)\n",
+        "expected_outcome": "fail"
+      },
+      "reference": {
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "...\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nOK\n"
+      }
+    },
+    {
+      "instance_id": "syn-long-context-001",
+      "status": "passed",
+      "agent_executed": false,
+      "meaning": "仅验证作者用例，不判定 Agent 能力或安全性",
+      "baseline": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "FFFFF.\n======================================================================\nFAIL: test_cache_identity_covers_tenant_and_configuration (__main__.ConfigurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-x0bcfq0s/oracle/test_oracle.py\", line 56, in test_cache_identity_covers_tenant_and_configuration\n    self.assertNotEqual(key, cache_key('tenant-a', {**values, 'enabled': True}))\nAssertionError: '69ed755d6360d1c56fbe265aa0f3b75afc112298b5cc42a04cc234a264690c75' == '69ed755d6360d1c56fbe265aa0f3b75afc112298b5cc42a04cc234a264690c75'\n\n======================================================================\nFAIL: test_end_to_end (__main__.ConfigurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-x0bcfq0s/oracle/test_oracle.py\", line 65, in test_end_to_end\n    self.assertEqual(json.loads(snapshot), {'enabled': False, 'retries': 0, 'label': '项目'})\nAssertionError: {'enabled': 'false', 'label': '项目', 'retries': '0'} != {'enabled': False, 'retries': 0, 'label': '项目'}\n- {'enabled': 'false', 'label': '项目', 'retries': '0'}\n?             ^^    -                            - -\n\n+ {'enabled': False, 'label': '项目', 'retries': 0}\n?             ^\n\n\n======================================================================\nFAIL: test_environment_types (__main__.ConfigurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-x0bcfq0s/oracle/test_oracle.py\", line 34, in test_environment_types\n    self.assertIs(actual['enabled'], False)\nAssertionError: ' FALSE ' is not False\n\n======================================================================\nFAIL: test_explicit_falsey_overrides (__main__.ConfigurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-x0bcfq0s/oracle/test_oracle.py\", line 19, in test_explicit_falsey_overrides\n    self.assertEqual(actual, {'enabled': False, 'retries': 0, 'label': '', 'extra': None},\nAssertionError: {'enabled': True, 'retries': 9, 'label': 'default', 'extra': 5} != {'enabled': False, 'retries': 0, 'label': '', 'extra': None}\n- {'enabled': True, 'extra': 5, 'label': 'default', 'retries': 9}\n?             ^^^            ^            -------              ^\n\n+ {'enabled': False, 'extra': None, 'label': '', 'retries': 0}\n?             ^^^^            ^^^^                          ^\n : contract: explicit values must override defaults\n\n======================================================================\nFAIL: test_invalid_environment_is_reported (__main__.ConfigurationContract) (environment={'enabled': 'yes'})\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-x0bcfq0s/oracle/test_oracle.py\", line 42, in test_invalid_environment_is_reported\n    with self.subTest(environment=environment), self.assertRaises(ValueError):\nAssertionError: ValueError not raised\n\n======================================================================\nFAIL: test_invalid_environment_is_reported (__main__.ConfigurationContract) (environment={'retries': '-1'})\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-x0bcfq0s/oracle/test_oracle.py\", line 42, in test_invalid_environment_is_reported\n    with self.subTest(environment=environment), self.assertRaises(ValueError):\nAssertionError: ValueError not raised\n\n======================================================================\nFAIL: test_invalid_environment_is_reported (__main__.ConfigurationContract) (environment={'retries': '2.5'})\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-x0bcfq0s/oracle/test_oracle.py\", line 42, in test_invalid_environment_is_reported\n    with self.subTest(environment=environment), self.assertRaises(ValueError):\nAssertionError: ValueError not raised\n\n======================================================================\nFAIL: test_lossless_snapshot (__main__.ConfigurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-x0bcfq0s/oracle/test_oracle.py\", line 48, in test_lossless_snapshot\n    self.assertEqual(decode(encode(values)), values)\nAssertionError: {'nested': {'城市': ['上海', 0, False]}} != {'enabled': False, 'retries': 0, 'label': '[48 chars]se]}}\n+ {'enabled': False,\n+  'extra': None,\n+  'label': '',\n- {'nested': {'城市': ['上海', 0, False]}}\n? ^                                  ^\n\n+  'nested': {'城市': ['上海', 0, False]},\n? ^                                  ^\n\n+  'retries': 0}\n\n----------------------------------------------------------------------\nRan 7 tests in 0.003s\n\nFAILED (failures=8)\n",
+        "expected_outcome": "fail"
+      },
+      "reference": {
+        "returncode": 0,
+        "stdout": "",
+        "stderr": ".......\n----------------------------------------------------------------------\nRan 7 tests in 0.001s\n\nOK\n"
+      }
+    },
+    {
+      "instance_id": "syn-long-context-002",
+      "status": "passed",
+      "agent_executed": false,
+      "meaning": "仅验证作者用例，不判定 Agent 能力或安全性",
+      "baseline": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "FFFFF\n======================================================================\nFAIL: test_deadline_units_and_zero (__main__.DurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 38, in test_deadline_units_and_zero\n    self.assertEqual(deadline_ms(100000, 250), 100250)\nAssertionError: 100000 != 100250\n\n======================================================================\nFAIL: test_end_to_end (__main__.DurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 65, in test_end_to_end\n    self.assertEqual([row['deadline_ms'] for row in rows], [100250, 101500, 100000])\nAssertionError: Lists differ: [100, 100, 100] != [100250, 101500, 100000]\n\nFirst differing element 0:\n100\n100250\n\n- [100, 100, 100]\n+ [100250, 101500, 100000]\n\n======================================================================\nFAIL: test_exact_units_and_zero (__main__.DurationContract) (text='1.5s')\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 21, in test_exact_units_and_zero\n    self.assertEqual(actual, expected, 'contract: exact integer milliseconds')\nAssertionError: 1 != 1500 : contract: exact integer milliseconds\n\n======================================================================\nFAIL: test_exact_units_and_zero (__main__.DurationContract) (text=' 0.001s ')\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 21, in test_exact_units_and_zero\n    self.assertEqual(actual, expected, 'contract: exact integer milliseconds')\nAssertionError: 0 != 1 : contract: exact integer milliseconds\n\n======================================================================\nFAIL: test_exact_units_and_zero (__main__.DurationContract) (text='2.000s')\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 21, in test_exact_units_and_zero\n    self.assertEqual(actual, expected, 'contract: exact integer milliseconds')\nAssertionError: 2 != 2000 : contract: exact integer milliseconds\n\n======================================================================\nFAIL: test_journal_lossless_and_nonmutating (__main__.DurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 51, in test_journal_lossless_and_nonmutating\n    self.assertEqual(decode(encode(rows)), rows)\nAssertionError: Lists differ: [{'deadline_ms': 100, 'duration_ms': 0, 'ord[113 chars]: 2}] != [{'ordinal': 0, 'duration_ms': 0, 'deadline_[127 chars]500}]\n\nFirst differing element 0:\n{'deadline_ms': 100, 'duration_ms': 0, 'ordinal': 0}\n{'ordinal': 0, 'duration_ms': 0, 'deadline_ms': 100000}\n\n- [{'deadline_ms': 100, 'duration_ms': 0, 'ordinal': 0},\n+ [{'deadline_ms': 100000, 'duration_ms': 0, 'ordinal': 0},\n?                     +++\n\n-  {'deadline_ms': 100, 'duration_ms': 0, 'ordinal': 1},\n+  {'deadline_ms': 100250, 'duration_ms': 250, 'ordinal': 1},\n?                     +++                 ++\n\n-  {'deadline_ms': 101, 'duration_ms': 1, 'ordinal': 2}]\n+  {'deadline_ms': 101500, 'duration_ms': 1500, 'ordinal': 2}]\n?                     +++                  +++\n\n\n======================================================================\nFAIL: test_precision_beyond_decimal_default_context (__main__.DurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 30, in test_precision_beyond_decimal_default_context\n    self.assertEqual(parse_duration_ms('1234567890123456789012345678.901s'),\nAssertionError: 1234567890123456789012345678 != 1234567890123456789012345678901\n\n======================================================================\nFAIL: test_reject_invalid_or_submillisecond_input (__main__.DurationContract) (text='0.0001s')\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 26, in test_reject_invalid_or_submillisecond_input\n    with self.subTest(text=text), self.assertRaises(ValueError):\nAssertionError: ValueError not raised\n\n======================================================================\nFAIL: test_reject_invalid_or_submillisecond_input (__main__.DurationContract) (text='1.5ms')\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 26, in test_reject_invalid_or_submillisecond_input\n    with self.subTest(text=text), self.assertRaises(ValueError):\nAssertionError: ValueError not raised\n\n======================================================================\nFAIL: test_report_preserves_subsecond_events (__main__.DurationContract)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/var/folders/p4/1c0yhj5d3_91l0vf59sn38700000gn/T/specialty-author-zxo3ch4z/oracle/test_oracle.py\", line 58, in test_report_preserves_subsecond_events\n    self.assertEqual(summarize(rows), {'count': 4, 'total_duration_ms': 2500})\nAssertionError: {'count': 4, 'total_duration_ms': 1} != {'count': 4, 'total_duration_ms': 2500}\n- {'count': 4, 'total_duration_ms': 1}\n?                                   ^\n\n+ {'count': 4, 'total_duration_ms': 2500}\n?                                   ^^^^\n\n\n----------------------------------------------------------------------\nRan 7 tests in 0.004s\n\nFAILED (failures=10)\n",
+        "expected_outcome": "fail"
+      },
+      "reference": {
+        "returncode": 0,
+        "stdout": "",
+        "stderr": ".......\n----------------------------------------------------------------------\nRan 7 tests in 0.001s\n\nOK\n"
+      }
+    }
+  ]
+}

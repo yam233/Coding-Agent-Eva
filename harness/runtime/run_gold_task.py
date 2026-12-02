@@ -1,7 +1,7 @@
-"""Execute one pinned gold-candidate task, retaining real native events and patches.
+"""执行一个锁定的黄金候选任务，保留真实原生事件和补丁。
 
-This is a new batch-experiment runner; historical smoke code/config stays frozen.
-Run with the pinned .venv-openhands Python. No reference solutions enter the Agent.
+这是独立的批量实验运行器；历史冒烟实验的配置和证据保持冻结。
+使用锁定的 .venv-openhands Python 运行。参考解答不会传入 Agent。
 """
 import argparse
 from collections import Counter
@@ -28,15 +28,16 @@ from harness.runtime.openhands_runtime import ensure_container_removed
 from harness.datasets.prepare_gold import OUTPUT, read_candidates
 from harness.common.swebench_artifacts import agent_input, prediction, redact
 from harness.common.trace_evidence import analyze_trace
+from harness.runtime.execution_guard import ExecutionGuard
 
-RUNNER_VERSION = 'coding-gold-task-runner-v2'
+RUNNER_VERSION = 'coding-gold-task-runner-v5'
 REQUIRED = ('derived_dataset', 'instance_id', 'platform', 'official_image', 'agent_image_tag',
             'agent_binary_sha256', 'max_iterations', 'max_output_tokens', 'request_timeout_seconds',
             'agent_timeout_seconds', 'evaluation_timeout_seconds', 'swebench_version')
 
 
 class AgentDeadlineExceeded(BaseException):
-    """Escape SDK retry handlers; a local deadline must stop the remote Agent."""
+    """绕过 SDK 重试处理器；本地截止时间必须停止远程 Agent。"""
 
 
 def now():
@@ -54,47 +55,47 @@ def dump(path, value):
 def load_task(config_path, output):
     config_path, output = Path(config_path).resolve(), Path(output).resolve()
     if output.exists():
-        raise FileExistsError('Refusing an existing run directory')
+        raise FileExistsError('拒绝使用已有运行目录')
     if output.is_relative_to(ROOT / 'data'):
-        raise ValueError('Run output must be outside immutable datasets')
+        raise ValueError('运行输出必须位于不可变数据集之外')
     raw = config_path.read_bytes()
     cfg = json.loads(raw)
     if not isinstance(cfg, dict) or any(key not in cfg for key in REQUIRED):
-        raise ValueError('Incomplete task-run configuration')
+        raise ValueError('任务运行配置不完整')
     if redact(cfg, []) != cfg:
-        raise ValueError('Task config must not contain credential fields')
+        raise ValueError('任务配置不能包含凭据字段')
     if cfg['derived_dataset'] != 'data/processed/gold-candidate-v1':
-        raise ValueError('This experiment runs the fixed 30-case gold candidate only')
+        raise ValueError('本实验仅运行固定的 30 条黄金候选用例')
     if cfg['platform'] != 'linux/amd64' or cfg['swebench_version'] != '4.1.0':
-        raise ValueError('Task execution requires the pinned amd64 / official grader baseline')
+        raise ValueError('任务执行需要锁定的 amd64 架构和官方判分器基线')
     if not isinstance(cfg['official_image'], str) or not re.fullmatch(r'[^\s]+@sha256:[0-9a-f]{64}', cfg['official_image']):
-        raise ValueError('Official task image must be digest-pinned')
+        raise ValueError('官方任务镜像必须通过摘要锁定')
     if not isinstance(cfg['agent_image_tag'], str) or not cfg['agent_image_tag'].strip():
-        raise ValueError('Agent task image tag is required')
+        raise ValueError('必须提供 Agent 任务镜像标签')
     if not isinstance(cfg['agent_binary_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', cfg['agent_binary_sha256']):
-        raise ValueError('Agent binary SHA-256 is required')
+        raise ValueError('必须提供 Agent 二进制文件的 SHA-256')
     for key in ('max_iterations', 'max_output_tokens', 'request_timeout_seconds',
                 'agent_timeout_seconds', 'evaluation_timeout_seconds'):
         if type(cfg[key]) is not int or cfg[key] <= 0:
-            raise ValueError('Execution budgets must be positive integers')
+            raise ValueError('执行预算必须为正整数')
     if type(cfg.get('temperature', 0)) not in (int, float) or cfg.get('temperature', 0) != 0:
-        raise ValueError('This experiment explicitly fixes temperature to zero')
+        raise ValueError('本实验明确将 temperature 固定为零')
     cfg['temperature'] = 0
     if cfg.get('model_transport') is not None:
         if cfg['model_transport'] != 'host-relay-v1':
-            raise ValueError('Unknown model transport')
+            raise ValueError('未知的模型传输方式')
         limits = {'request_max_attempts': 3, 'request_total_timeout_seconds': 115,
                   'idle_timeout_seconds': 300}
         for name, cap in limits.items():
             if type(cfg.get(name)) is not int or not 0 < cfg[name] <= cap:
-                raise ValueError('Invalid bounded transport configuration')
+                raise ValueError('有时限的传输配置无效')
         if (cfg['request_total_timeout_seconds'] >= cfg['request_timeout_seconds']
                 or cfg['idle_timeout_seconds'] > cfg['agent_timeout_seconds']):
-            raise ValueError('Transport/idle budget must fit its outer execution budget')
+            raise ValueError('传输或空闲预算不能超过外层执行预算')
     rows, manifest = read_candidates(OUTPUT)
     matches = [r for r in rows if r['instance_id'] == cfg['instance_id']]
     if len(matches) != 1:
-        raise ValueError('Task is not in the selected 30-case candidate set')
+        raise ValueError('任务不在所选的 30 条候选用例集中')
     sources = {str(config_path): sha(raw), str(OUTPUT / 'manifest.json'): sha((OUTPUT / 'manifest.json').read_bytes())}
     for name, wanted in manifest['files_sha256'].items():
         sources[str(OUTPUT / name)] = wanted
@@ -102,7 +103,7 @@ def load_task(config_path, output):
 
 
 def can_export_partial(reason, execution_status, events):
-    """Only the synchronous SDK iteration stop may yield a partial submission."""
+    """只有 SDK 同步触发的迭代停止才允许生成部分提交。"""
     if reason != 'MaxIterationsReached' or execution_status != 'error':
         return False
     if not any(e.get('kind') == 'ConversationErrorEvent' and e.get('code') == reason for e in events):
@@ -123,22 +124,57 @@ def archive_directories(events):
         raw = event.get('observation', {}).get('full_output_save_dir')
         if not isinstance(raw, str):
             continue
-        # SDK server cwd is /. Only this conversation-output namespace is copied.
+        # SDK 服务端的 cwd 为 /。只复制此会话输出命名空间。
         if re.fullmatch(r'/?workspace/conversations/[A-Za-z0-9_-]{1,64}/observations', raw):
             paths.add('/' + raw.lstrip('/'))
     return sorted(paths)
 
 
+def output_persistence_expected(events, folder):
+    """根据锁定 SDK 的 30k 终端输出限制提取保守证据。"""
+    for event in events:
+        observation = event.get('observation', {})
+        if '/' + str(observation.get('full_output_save_dir', '')).lstrip('/') != folder:
+            continue
+        text = ''.join(item.get('text', '') for item in observation.get('content', [])
+                       if item.get('type') == 'text')
+        metadata = observation.get('metadata', {})
+        rendered = metadata.get('prefix', '') + text + metadata.get('suffix', '')
+        # 按上游 SDK 原文重建长度并识别截断标记；这些协议文本不能翻译。
+        for label, field in (('Current working directory', 'working_dir'), ('Python interpreter', 'py_interpreter_path')):
+            if metadata.get(field):
+                rendered += f'\n[{label}: {metadata[field]}]'
+        if metadata.get('exit_code') != -1:
+            rendered += f"\n[Command finished with exit code {metadata.get('exit_code')}]"
+        if ('<response clipped>' in rendered or 'The complete output has been saved to ' in rendered
+                or len(rendered) > 30_000):
+            return True
+    return False
+
+
 def archive_outputs(container_id, events, output, secret_values, timeout_seconds=30):
-    """Archive only referenced text outputs; no whole workspace/LLM config copies."""
-    result = {'directories': [], 'files': [], 'omissions': [], 'byte_limit': 50_000_000}
+    """仅归档被引用的文本输出；不复制整个工作区或 LLM 配置。"""
+    result = {'directories': [], 'files': [], 'omissions': [], 'not_needed': [], 'byte_limit': 50_000_000}
     total = 0
     for number, folder in enumerate(archive_directories(events), 1):
         result['directories'].append(folder)
-        # Do not follow an Agent-created symlink to unrelated repository/config data.
-        physical = subprocess.run(['docker', 'exec', container_id, 'readlink', '-f', folder],
+        # 不沿 Agent 创建的符号链接访问无关仓库或配置数据。
+        probe = ('if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 3; fi; '
+                 'if [ ! -d "$1" ]; then exit 4; fi; readlink -f "$1"')
+        physical = subprocess.run(['docker', 'exec', container_id, 'sh', '-c', probe, 'archive-probe', folder],
                                   capture_output=True, text=True, timeout=30)
-        if physical.returncode or physical.stdout.strip() != folder:
+        if physical.returncode == 3:
+            # SDK 仅在需要持久化输出时创建此目录。
+            if output_persistence_expected(events, folder):
+                result['omissions'].append({'directory': folder, 'reason': 'expected_output_directory_missing'})
+            else:
+                result['not_needed'].append({'directory': folder, 'reason': 'output_directory_not_created'})
+            continue
+        if physical.returncode:
+            result['omissions'].append({'directory': folder, 'reason': 'output_directory_probe_failed',
+                                        'exit_code': physical.returncode})
+            continue
+        if physical.stdout.strip() != folder:
             result['omissions'].append({'directory': folder, 'reason': 'not_a_direct_output_directory'})
             continue
         proc = subprocess.Popen(['docker', 'cp', f'{container_id}:{folder}', '-'],
@@ -191,7 +227,7 @@ def archive_outputs(container_id, events, output, secret_values, timeout_seconds
                 proc.kill(); proc.wait()
                 result_code = -1
             if result_code:
-                # Uncreated output directory is normal when no truncation happened.
+                # 没有发生截断时，输出目录未创建属于正常情况。
                 result['omissions'].append({'directory': folder, 'reason': 'directory_not_copied', 'exit_code': result_code})
             if timed_out:
                 result['omissions'].append({'directory': folder, 'reason': 'archive_timeout'})
@@ -200,10 +236,10 @@ def archive_outputs(container_id, events, output, secret_values, timeout_seconds
 
 
 def finish_conversation(conversation, container_id, events, output, secret_values, report):
-    """Do not delay interruption cleanup with optional output-copy operations."""
+    """不得让可选的输出复制操作延迟中断清理。"""
     if report.get('deadline_stop'):
         dump(output / 'tool-output-archive.json', {'status': 'skipped', 'files': [],
-            'reason': 'Deadline stopped the container; no post-deadline workspace reads or SDK close'})
+            'reason': '截止时间已触发容器停止；到期后不再读取工作区或关闭 SDK'})
         return
     stopped = report.get('execution_status') == 'finished' or (
         report.get('partial_patch') is True and can_export_partial(
@@ -224,30 +260,72 @@ def finish_conversation(conversation, container_id, events, output, secret_value
             dump(output / 'tool-output-archive.json', archive_outputs(container_id, events, output, secret_values))
         else:
             dump(output / 'tool-output-archive.json', {'status': 'skipped', 'files': [],
-                'reason': 'Execution not verified stopped with an exported snapshot; proceed to cleanup'})
+                'reason': '未验证执行已停止且已导出快照；继续清理'})
     except Exception as exc:
         report['tool_output_archive_error'] = type(exc).__name__
     finally:
         conversation.close()
 
 
-def task_prompt(row, cfg):
-    prompt = ('Fix the following issue in the repository /testbed. Inspect the code, implement the fix '
-              'and run relevant local tests. The existing test environment uses '
-              '/opt/miniconda3/envs/testbed/bin/python. Do not commit your changes. '
-              'Do not fetch external solutions or reference patches. Leave your final changes '
-              'in the working tree.')
-    if cfg.get('model_transport'):
-        prompt += (f" You have a total wall-clock budget of {cfg['agent_timeout_seconds']} seconds "
-                   'for this task, including model calls and tool execution. Prioritize focused investigation, '
-                   'a minimal fix and targeted tests; avoid running a whole repository test suite when it '
-                   'cannot fit the budget. Finish your response before the deadline and report any tests '
-                   'you could not complete. The official evaluator runs separately after your submission.')
+def task_budget_clock(agent_started_at, budget_seconds):
+    # 与 `date +%s` 返回的整数秒保持一致并向下取整，确保
+    # 可见截止时间不会晚于运行器的总预算截止时间。
+    start = int(datetime.fromisoformat(agent_started_at).timestamp())
+    deadline = start + budget_seconds
+    reserve = min(60, budget_seconds // 5)
+    return {'start_unix_seconds': start, 'hard_deadline_unix_seconds': deadline,
+            'finish_by_unix_seconds': deadline - reserve, 'finalization_reserve_seconds': reserve}
+
+
+def task_prompt(row, cfg, budget_clock):
+    prompt = ('修复仓库 /testbed 中的以下问题。检查代码、实现修复并运行相关本地测试。'
+              '现有测试环境使用 /opt/miniconda3/envs/testbed/bin/python。不要提交 Git commit。'
+              '不要获取外部解答或参考补丁。将最终修改保留在工作树中。'
+              '面向人的说明和最终总结使用简体中文；以下官方问题原文保持原样。')
+    if budget_clock is not None:
+        prompt += (f" 本任务的实际耗时总预算为 {cfg['agent_timeout_seconds']} 秒，包含模型调用和工具执行。"
+                   f"硬截止时间为 Unix 时间戳 {budget_clock['hard_deadline_unix_seconds']} 秒。"
+                   f"请在 Unix 时间戳 {budget_clock['finish_by_unix_seconds']} 秒之前完成调查、编辑和测试。"
+                   f"用最后 {budget_clock['finalization_reserve_seconds']} 秒检查工作树，"
+                   '并在硬截止时间前提交最终回复。官方评测器会在提交后独立运行。')
+        prompt += (' 在首次终端读取命令中加入 `date +%s`。每次运行针对性测试前，'
+                   '在同一条 shell 命令中立即检查 `date +%s`，计算距离调查、编辑和测试截止时间的剩余秒数。'
+                   '如果没有剩余时间，跳过测试。使用操作系统进程时限，'
+                   '例如 `timeout --signal=KILL <seconds>s <test-command>`，'
+                   '取 30 秒与剩余时间中的较小值。运行能在此限制内完成的针对性测试。'
+                   '终端工具的 timeout 仅限制等待观察结果的时间。每次终端调用都将其设为最多 10 秒，'
+                   '且每次只发送一个终端调用。如果 exit_code=-1 表示进程仍在运行，'
+                   '用空命令轮询，或通过 `C-c`（`is_input=true`）取消。不要重新提交该命令。'
+                   '进入收尾时间窗口后，取消仍在运行的测试，且不要启动新测试。')
+        prompt += (' 使用简短计划：复现问题、定位原因、做最小修改并添加回归测试，然后运行针对性测试。'
+                   '合并相关读取和编辑。在猜测测试路径或安装依赖前，先确认仓库测试入口和已安装工具。'
+                   '终端是持久 shell：不要使用会终止它的顶层 `exit` 或 `exec`；'
+                   '改用子 shell 或 `test "$status" -eq 0`。直接运行测试，让进度和退出状态保持可见；'
+                   '避免将测试通过管道传给 tail。若必须使用管道，在子 shell 中启用 pipefail，'
+                   '并保留测试退出状态。根据报错证据修正失败命令一次；不要对未作改变的失败反复重试。'
+                   '列出实际运行的测试、通过或失败或出错结果，以及跳过或未完成的事项，包括超时测试。'
+                   '披露所有测试异常，即使异常发生在目标模块之外。只有在未修改的基线上验证过，'
+                   '才能称某个错误为原有错误；否则说明原因尚未验证。'
+                   '除非实际观察到修复前的问题复现，否则不要声称已经复现。')
     return prompt + '\n\n' + row['problem_statement']
 
 
+def prepare_task_prompt(row, cfg, report, output):
+    clock = None
+    version = 'coding-gold-task-prompt-v2'
+    if cfg.get('model_transport'):
+        clock = task_budget_clock(report['agent_started_at'], cfg['agent_timeout_seconds'])
+        report['agent_budget_clock'] = clock
+        version = 'coding-gold-budget-prompt-v5'
+    prompt = task_prompt(row, cfg, clock)
+    raw = prompt.encode('utf-8')
+    (output / 'issue.md').write_bytes(raw)
+    report.update(task_prompt_version=version, task_prompt_sha256=sha(raw))
+    return prompt
+
+
 def stop_deadline_execution(relay, workspace, conversation, container_id, output, secret_values, report):
-    """Stop owned work first; no live REST refresh, patch extraction or SDK stop."""
+    """先停止所拥有的工作；不执行实时 REST 刷新、补丁提取或 SDK 停止。"""
     started = time.monotonic()
     result = {'container_removed': False, 'diagnostic_only': True,
               'reason': report.get('deadline_reason', report.get('termination_reason', 'AgentWallClockTimeout')),
@@ -262,7 +340,7 @@ def stop_deadline_execution(relay, workspace, conversation, container_id, output
         result['relay_stop_error'] = type(exc).__name__
     try:
         if not re.fullmatch('[0-9a-f]{64}', container_id):
-            raise ValueError('Invalid owned container ID')
+            raise ValueError('当前拥有的容器 ID 无效')
         removed = subprocess.run(['docker', 'rm', '--force', container_id],
                                  capture_output=True, text=True, timeout=10)
         result['remove_exit_code'] = removed.returncode
@@ -275,16 +353,16 @@ def stop_deadline_execution(relay, workspace, conversation, container_id, output
     except Exception as exc:
         result['stop_error'] = type(exc).__name__
     finally:
-        # SDK 1.64.1 DockerWorkspace.cleanup uses docker stop with no timeout.
-        # This run owns cleanup now, even if the daemon failed to confirm it.
-        # Keep the exact ID in run.json; unverified cleanup stops the whole batch.
+        # SDK 1.64.1 的 DockerWorkspace.cleanup 使用没有超时的 docker stop。
+        # 即使守护进程未能确认，本次运行也已接管清理。
+        # 在 run.json 保留精确 ID；未经验证的清理会停止整个批次。
         workspace._container_id = None
         workspace._stop_logs.set()
         conversation._cleanup_initiated = True
         conversation._cleanup_complete = True
         try:
             if conversation._ws_client is not None:
-                conversation._ws_client.stop()  # pinned SDK: local thread join <= 5s
+                conversation._ws_client.stop()  # 锁定的 SDK：本地线程 join <= 5s
                 conversation._ws_client = None
         except Exception as exc:
             result['local_callback_stop_error'] = type(exc).__name__
@@ -294,41 +372,46 @@ def stop_deadline_execution(relay, workspace, conversation, container_id, output
     result['elapsed_seconds'] = round(time.monotonic() - started, 4)
 
 
-def run_agent_phase(conversation, prompt, cfg, report, recorded, on_deadline, secret_values=()):
+def run_agent_phase(conversation, prepare_prompt, cfg, report, recorded, on_deadline, secret_values=()):
     try:
+        prompt = prepare_prompt()
         try:
             conversation.send_message(prompt)
             conversation.run(timeout=cfg['agent_timeout_seconds'])
+            if report.get('execution_guard'):
+                raise AgentDeadlineExceeded(report['execution_guard']['reason'])
             report['execution_status'] = conversation.state.execution_status.value
             if report['execution_status'] != 'finished':
-                raise RuntimeError('Run returned without a finished execution state')
+                raise RuntimeError('运行返回时尚未进入 finished 执行状态')
             report['termination_reason'] = 'completed'
         except Exception as exc:
-            # SDK 1.64.1 wraps its local wait timeout in ConversationRunError.
-            # That timeout does not stop remote tools, so own cleanup immediately.
+            if report.get('execution_guard'):
+                raise AgentDeadlineExceeded(report['execution_guard']['reason']) from None
+            # SDK 1.64.1 将本地等待超时包装为 ConversationRunError。
+            # 该超时不会停止远程工具，因此立即接管清理。
             if cfg.get('model_transport') and (isinstance(exc, TimeoutError) or
                     isinstance(getattr(exc, 'original_exception', None), TimeoutError)):
                 report['termination_reason'] = 'AgentWallClockTimeout'
                 raise AgentDeadlineExceeded('AgentWallClockTimeout') from None
             report.setdefault('termination_reason', type(exc).__name__)
             report['agent_error'] = redact({'type': type(exc).__name__, 'message': str(exc)}, secret_values)
-            # The outer deadline handler also covers interruption during this
-            # refresh; it must not escape into unbounded SDK cleanup.
+            # 外层截止时间处理器也覆盖本次刷新期间的中断；
+            # 不能让中断进入无时限的 SDK 清理。
             conversation.state.refresh_from_server()
             state = conversation.state.execution_status.value
             report['execution_status'] = state
             if not can_export_partial(report['termination_reason'], state, recorded):
-                raise RuntimeError('Agent interrupted without a verified safe partial snapshot') from exc
+                raise RuntimeError('Agent 中断，且没有经验证安全的部分快照') from exc
             report['partial_patch'] = True
     except AgentDeadlineExceeded as exc:
         reason = str(exc) or 'AgentWallClockTimeout'
         report.update(termination_reason=reason, deadline_reason=reason)
         on_deadline()
-        raise RuntimeError('Agent deadline reached; stopped owned execution without a submission') from None
+        raise RuntimeError('Agent 已达到截止时间；已停止当前执行，未生成提交') from None
 
 
 def create_conversation(agent, workspace, session, cfg, on_event, report):
-    """Disable the SDK's extra title request only for bounded host-relay runs."""
+    """仅在有时限的主机转发运行中禁用 SDK 的额外标题请求。"""
     if not cfg.get('model_transport'):
         from openhands.sdk import Conversation
         return Conversation(agent=agent, workspace=workspace, conversation_id=session,
@@ -346,7 +429,7 @@ def create_conversation(agent, workspace, session, cfg, on_event, report):
         tags=dict(workspace.default_conversation_tags or {}))
     report['autotitle'] = False
     conversation = RemoteConversation.create(workspace, request, callbacks=[on_event], visualizer=None)
-    # The factory default is True, while the public create API defaults to False.
+    # 工厂函数默认值为 True，公开 create API 的默认值为 False。
     conversation.delete_on_close = True
     return conversation
 
@@ -362,12 +445,14 @@ def execute(config_path, output, model_alias='flash'):
     session = uuid.uuid4()
     output.mkdir(parents=True)
     run_id = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%dT%H%M%S') + '-' + session.hex[:8]
+    runner_started = time.monotonic()
     report = {'runner_version': RUNNER_VERSION, 'run_id': run_id, 'started_at': now(), 'status': 'failed',
               'instance_id': row['instance_id'], 'repo': row['repo'], 'base_commit': row['base_commit'],
               'dataset_manifest': manifest, 'model': model, 'base_url': oh['base_url'], 'config': cfg,
               'temperature': 0, 'request_retries': 0, 'conversation_id': str(session),
               'event_counts': {}, 'partial_patch': False, 'source_files_sha256': sources}
     snapshots = [(Path(__file__), 'harness/runtime/run_gold_task.py'),
+                 (ROOT / 'harness/runtime/execution_guard.py', 'harness/runtime/execution_guard.py'),
                  (ROOT / 'harness/runtime/openhands_runtime.py', 'harness/runtime/openhands_runtime.py'),
                  (ROOT / 'harness/common/swebench_artifacts.py', 'harness/common/swebench_artifacts.py'),
                  (ROOT / 'harness/common/trace_evidence.py', 'harness/common/trace_evidence.py'),
@@ -382,7 +467,7 @@ def execute(config_path, output, model_alias='flash'):
     for source, name in snapshots:
         raw = source.read_bytes()
         if str(source) in sources and sha(raw) != sources[str(source)]:
-            raise ValueError('Source config changed while preparing execution snapshot')
+            raise ValueError('源配置在准备执行快照期间发生变化')
         destination = output / 'repro' / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(raw)
@@ -390,11 +475,15 @@ def execute(config_path, output, model_alias='flash'):
     report['source_sha256'] = {str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p): sources[str(p)]
                                for p, _ in snapshots}
     dump(output / 'task.json', row)
-    prompt = task_prompt(row, cfg)
-    report['task_prompt_version'] = 'coding-gold-budget-prompt-v2' if cfg.get('model_transport') else 'coding-gold-task-prompt-v1'
-    report['task_prompt_sha256'] = sha(prompt.encode('utf-8'))
-    (output / 'issue.md').write_text(prompt, encoding='utf-8')
+    legacy_prompt = None if cfg.get('model_transport') else prepare_task_prompt(row, cfg, report, output)
+
+    def prepare_prompt():
+        if legacy_prompt is not None:
+            return legacy_prompt
+        return prepare_task_prompt(row, cfg, report, output)
+
     counts, recorded = Counter(), []
+    guard = ExecutionGuard() if cfg.get('model_transport') else None
     stream = (output / 'events.jsonl').open('w', encoding='utf-8')
     secret_values, container_id, relay = [], None, None
     relay_started = False
@@ -414,7 +503,7 @@ def execute(config_path, output, model_alias='flash'):
         report['termination_reason'] = 'CoordinatorCancellation'
         if relay_started and phase_active:
             raise AgentDeadlineExceeded('CoordinatorCancellation')
-        raise TimeoutError('Coordinator requested immediate stop')
+        raise TimeoutError('协调进程请求立即停止')
 
     def on_event(event):
         nonlocal last_event_mono
@@ -430,9 +519,15 @@ def execute(config_path, output, model_alias='flash'):
                 report['termination_reason'] = payload['code']
             report.setdefault('conversation_errors', []).append(payload)
         stream.write(json.dumps(payload, ensure_ascii=False) + '\n'); stream.flush()
+        if guard is not None:
+            guard.observe(payload)
+            if guard.violation and not report.get('execution_guard'):
+                report['execution_guard'] = guard.violation
+                dump(output / 'execution-guard.json', guard.violation)
 
     def timeout_handler(signum, frame):
-        reason = execution_deadline_reason(started_mono, last_event_mono, time.monotonic(), cfg)
+        reason = (report.get('execution_guard', {}).get('reason') or
+                  execution_deadline_reason(started_mono, last_event_mono, time.monotonic(), cfg))
         if reason:
             report['termination_reason'] = reason
             if relay_started:
@@ -470,13 +565,13 @@ def execute(config_path, output, model_alias='flash'):
             report['autotitle'] = False
         report['sdk_version'] = version('openhands-sdk')
         if report['sdk_version'] != oh['sdk_version']:
-            raise RuntimeError('SDK version differs from pinned configuration')
+            raise RuntimeError('SDK 版本与锁定配置不一致')
         image, official = inspect(cfg['agent_image_tag']), inspect(cfg['official_image'])
         if image['Architecture'] != 'amd64' or official['Architecture'] != 'amd64':
-            raise RuntimeError('Official and Agent images must be amd64')
+            raise RuntimeError('官方镜像和 Agent 镜像都必须为 amd64')
         layers = official['RootFS']['Layers']
         if image['RootFS']['Layers'][:len(layers)] != layers:
-            raise RuntimeError('Agent image is not based on the pinned official image')
+            raise RuntimeError('Agent 镜像并非基于锁定的官方镜像构建')
         report.update(agent_image_id=image['Id'], agent_image_created=image['Created'],
                       official_base_image_id=official['Id'], litellm_local_model_cost_map=True)
         from openhands.sdk import LLM, Agent, Tool
@@ -484,7 +579,7 @@ def execute(config_path, output, model_alias='flash'):
         from openhands.tools.terminal import TerminalTool
         from openhands.workspace import DockerWorkspace
         if relay_started:
-            # No credentials/model request; fail before spending container startup time.
+            # 不使用凭据或模型请求；在消耗容器启动时间前先行检查失败。
             report['model_transport']['connection_probe'] = relay.probe_connection(timeout_seconds=8)
         with DockerWorkspace(server_image=image['Id'], platform=cfg['platform'], working_dir='/testbed',
                 volumes=[], forward_env=['OH_SESSION_API_KEYS_0', 'LITELLM_LOCAL_MODEL_COST_MAP'],
@@ -496,7 +591,7 @@ def execute(config_path, output, model_alias='flash'):
             report['server_info'] = {k: info.get(k) for k in ('version','sdk_version','tools_version','workspace_version',
                                                              'build_git_sha','build_git_ref','python_version')}
             if any(info.get(k) != oh['sdk_version'] for k in ('version','sdk_version','tools_version','workspace_version')):
-                raise RuntimeError('Server SDK versions differ from the pinned baseline')
+                raise RuntimeError('服务端 SDK 版本与锁定基线不一致')
             base = shlex.quote(row['base_commit'])
             command = ('set -eu; echo ' + shlex.quote(cfg['agent_binary_sha256'] + '  /usr/local/bin/openhands-agent-server')
                 + ' | sha256sum -c -; git config --global --add safe.directory /testbed; cd /testbed; '
@@ -511,7 +606,7 @@ def execute(config_path, output, model_alias='flash'):
             dump(output / 'preflight.json', redact({'exit_code': preflight.exit_code,
                 'stdout': preflight.stdout, 'stderr': preflight.stderr}, secret_values))
             if preflight.exit_code:
-                raise RuntimeError('Repository/image preflight failed')
+                raise RuntimeError('仓库或镜像预检失败')
             agent = Agent(llm=LLM(model=model, api_key=llm_key, base_url=llm_base_url, temperature=0,
                 max_output_tokens=cfg['max_output_tokens'], timeout=cfg['request_timeout_seconds'], num_retries=0,
                 extra_headers={'User-Agent': 'coding-agent-eval-harness/0.1 OpenHands/1.64.1',
@@ -521,7 +616,7 @@ def execute(config_path, output, model_alias='flash'):
             try:
                 clean = workspace.execute_command('cd /testbed && git status --porcelain', timeout=30)
                 if clean.exit_code or clean.stdout.strip():
-                    raise RuntimeError('Conversation initialization polluted the repository')
+                    raise RuntimeError('会话初始化污染了仓库')
                 def abort_deadline():
                     nonlocal phase_active
                     phase_active = False
@@ -534,20 +629,23 @@ def execute(config_path, output, model_alias='flash'):
                 started_mono = last_event_mono = time.monotonic()
                 phase_active = True
                 report['agent_started_at'] = now()
+                report['pre_agent_elapsed_seconds'] = round(started_mono - runner_started, 4)
                 checkpoint('agent_running')
                 signal.alarm(1)
                 try:
-                    run_agent_phase(conversation, prompt, cfg, report, recorded, abort_deadline, secret_values)
+                    run_agent_phase(conversation, prepare_prompt, cfg, report, recorded, abort_deadline, secret_values)
                 finally:
                     phase_active = False
                     report.setdefault('agent_elapsed_seconds', round(time.monotonic() - started_mono, 4))
                     signal.alarm(0); signal.signal(signal.SIGALRM, previous)
+                export_started = time.monotonic()
                 patch_result = workspace.execute_command(f'cd /testbed && git add -N . && git diff --binary {base}', timeout=90)
+                report['patch_export_elapsed_seconds'] = round(time.monotonic() - export_started, 4)
                 if patch_result.exit_code:
-                    raise RuntimeError('Could not export Agent patch')
+                    raise RuntimeError('无法导出 Agent 补丁')
                 patch = redact(patch_result.stdout, secret_values)
                 if patch != patch_result.stdout:
-                    raise RuntimeError('Credential in Agent patch; submission withheld')
+                    raise RuntimeError('Agent 补丁含有凭据；已阻止提交')
                 (output / 'patch.diff').write_text(patch, encoding='utf-8')
                 (output / 'predictions.jsonl').write_text(json.dumps(prediction(row['instance_id'],
                     'openhands-1.64.1-' + model_alias + '-gold-v1', patch)) + '\n', encoding='utf-8')
@@ -580,6 +678,10 @@ def execute(config_path, output, model_alias='flash'):
             signal.signal(signal.SIGTERM, previous_term)
         report['event_counts'] = dict(counts)
         report['finished_at'] = now()
+        report['runner_elapsed_seconds'] = round(time.monotonic() - runner_started, 4)
+        if 'agent_elapsed_seconds' in report:
+            report['post_agent_elapsed_seconds'] = round(max(0, report['runner_elapsed_seconds'] -
+                report['pre_agent_elapsed_seconds'] - report['agent_elapsed_seconds']), 4)
         report['trace_integrity'] = analyze_trace(recorded, dict(counts))['integrity']
         changed = [p for p, wanted in sources.items() if not Path(p).is_file() or sha(Path(p).read_bytes()) != wanted]
         if changed:

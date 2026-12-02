@@ -1,4 +1,4 @@
-"""Failure diagnostics are bounded, read-only, and never become predictions."""
+"""失败诊断有界且只读，绝不成为预测提交。"""
 import base64
 import hashlib
 import importlib
@@ -30,7 +30,7 @@ class FailureEvidenceTests(unittest.TestCase):
                 'omissions': []}
 
     def test_unknown_stop_only_records_metadata_without_container_access(self):
-        with patch.object(self.api, '_collect', side_effect=AssertionError('must not call Docker')):
+        with patch.object(self.api, '_collect', side_effect=AssertionError('不得调用 Docker')):
             result = self.api.capture_failure(self.container, self.base, self.root, [], verified_stopped=False)
         self.assertEqual(result['status'], 'skipped')
         self.assertFalse(result['resume_supported'])
@@ -110,7 +110,7 @@ class FailureEvidenceTests(unittest.TestCase):
             script = 'import sys; sys.stdout.buffer.write(b"x" * (21 * 1024 * 1024))'
             return real_popen([sys.executable, '-c', script], **kwargs)
         with patch.object(self.api.subprocess, 'Popen', side_effect=oversized_process):
-            with self.assertRaisesRegex(ValueError, 'response limit'):
+            with self.assertRaisesRegex(ValueError, '响应大小限制'):
                 self.api._collect(self.container, self.base, 3)
 
     def test_local_collection_script_preserves_git_and_ignores_symlinks(self):

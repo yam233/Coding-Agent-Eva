@@ -1,4 +1,4 @@
-"""Configuration helpers with no SDK imports or credential output."""
+"""不导入 SDK、不输出凭据的配置辅助函数。"""
 
 import json
 import os
@@ -31,7 +31,7 @@ def select_model(config: dict, alias: str) -> str:
 
 
 def verify_smoke_result(state, exit_code: int, content: str) -> str:
-    # SDK 1.64.1 RemoteState uses execution_status, not agent_status.
+    # SDK 1.64.1 RemoteState 使用 execution_status 字段，不使用 agent_status。
     status = state.execution_status.value
     if status != 'finished' or exit_code != 0 or content.strip() != 'openhands-smoke-ok':
         raise RuntimeError('Agent 未正常完成或产物内容校验失败。')

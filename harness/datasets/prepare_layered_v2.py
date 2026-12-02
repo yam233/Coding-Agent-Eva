@@ -1,4 +1,4 @@
-"""Select quota-constrained v2 candidates from the immutable v1 labeled dataset."""
+"""从不可变的 v1 已标注数据集中按配额筛选 v2 候选集。"""
 
 import argparse
 from collections import Counter
@@ -28,14 +28,14 @@ DIMENSIONS = ('priority', 'task_type', 'difficulty', 'dependency', 'input_clarit
 def read_parent(parent=PARENT):
     parent = Path(parent)
     if digest(parent / 'manifest.json') != PARENT_MANIFEST_SHA256:
-        raise ValueError('Parent manifest differs from the pinned v1 manifest')
+        raise ValueError('上游清单与固定的 v1 清单不一致')
     manifest = json.loads((parent / 'manifest.json').read_text())
     for filename, expected in manifest['files_sha256'].items():
         if digest(parent / filename) != expected:
-            raise ValueError(f'Parent file checksum mismatch: {filename}')
+            raise ValueError(f'上游文件校验值不匹配：{filename}')
     rows = [json.loads(line) for line in (parent / 'evaluation.jsonl').read_text().splitlines()]
     if len(rows) != 300 or len({r['instance_id'] for r in rows}) != 300:
-        raise ValueError('Expected 300 unique labeled parent rows')
+        raise ValueError('上游必须包含 300 条互不重复的已标注记录')
     return rows, manifest
 
 
@@ -121,10 +121,10 @@ def updated_version(old, output, source, created):
         entries += ['']
     for heading in ('## 衍生数据集清单', '## 实验记录索引', '## 版本变更日志'):
         if old.count(heading) != 1:
-            raise ValueError(f'Expected one VERSION heading: {heading}')
+            raise ValueError(f'VERSION 中必须恰有一个标题：{heading}')
     before, after = old.split('## 实验记录索引', 1)
     if '## 衍生数据集清单' not in before or '## 版本变更日志' not in after:
-        raise ValueError('Unexpected VERSION section order')
+        raise ValueError('VERSION 章节顺序不符合预期')
     text = before.rstrip() + '\n\n' + '\n'.join(entries) + '\n## 实验记录索引' + after
     marker = '## 版本变更日志'
     text = text.replace(marker, f'- {created[:10]}：[v2候选覆盖报告]({display_path(output)}/coverage-report.md)，20条冒烟及80条配额回归，尚未运行。\n\n' + marker, 1)
@@ -134,15 +134,15 @@ def updated_version(old, output, source, created):
 def build(output_root=OUTPUT, version_path=ROOT / 'VERSION.md'):
     output, version_path = Path(output_root).resolve(), Path(version_path).resolve()
     if output.exists():
-        raise FileExistsError(f'Refusing to overwrite dataset: {output}')
+        raise FileExistsError(f'拒绝覆盖数据集：{output}')
     protected = [ROOT / 'data/raw', ROOT / 'data/processed/smoke-v1', ROOT / 'data/processed/layered-candidate-v1']
     if (any(output.is_relative_to(p.resolve()) for p in protected)
             or version_path.is_relative_to((ROOT / 'data').resolve())
             or version_path.is_relative_to(output)):
-        raise ValueError('Output or version file points into protected data')
+        raise ValueError('输出或版本文件指向受保护数据')
     old = version_path.read_text()
     if any(v in old for v in VERSIONS.values()):
-        raise ValueError('Candidate v2 is already recorded; use a new version')
+        raise ValueError('候选集 v2 已有记录，请使用新版本')
     rows, upstream = read_parent()
     smoke_pool, eligible = eligible_pools(rows)
     smoke = select_with_quotas(smoke_pool, SMOKE_QUOTAS, SEED, cover_cells=False)
@@ -151,7 +151,7 @@ def build(output_root=OUTPUT, version_path=ROOT / 'VERSION.md'):
     suites = {'smoke': smoke, 'regression': regression}
     stats = coverage(rows, eligible, suites)
     if stats['missing_cells']:
-        raise ValueError('Uncovered eligible scene cells')
+        raise ValueError('存在未覆盖的合格场景单元')
     created = datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()
     source = upstream['source']
     new_version = updated_version(old, output, source, created)
@@ -167,9 +167,9 @@ def build(output_root=OUTPUT, version_path=ROOT / 'VERSION.md'):
     try:
         for name, values in suites.items():
             selection = {'rule_version': SELECTION_VERSION, 'seed': SEED,
-                         'method': 'exact difficulty quotas; uncovered primary cells first, then deterministic diversity and balancing',
+                         'method': '严格难度配额；优先覆盖尚未覆盖的主场景单元，再按确定性规则保证多样性与均衡',
                          'quotas': SMOKE_QUOTAS if name == 'smoke' else REGRESSION_QUOTAS,
-                         'eligibility': 'P0 bug修复, simple/medium' if name == 'smoke' else 'P0 OR (P1 AND known task type); no P2',
+                         'eligibility': 'P0 bug修复, simple/medium' if name == 'smoke' else 'P0 或（P1 且任务类型已知）；排除 P2',
                          'primary_cell_dimensions': list(DIMENSIONS), 'require_all_primary_cells': name == 'regression',
                          'eligible_count': len(smoke_pool) if name == 'smoke' else len(eligible),
                          'representative_random_sample': False}
@@ -193,18 +193,18 @@ def build(output_root=OUTPUT, version_path=ROOT / 'VERSION.md'):
         (staging / 'coverage-report.md').write_text(report(rows, eligible, suites, stats))
         bundle = {'bundle_version': 'swe-bench-lite-layered-candidate-v2', 'status': 'candidate_unreviewed',
                   'created_at': created, 'source': source, 'parent': parent, 'provenance': provenance,
-                  'counts': {k: len(v) for k, v in suites.items()}, 'specialties': 'deferred; preserve v1 signal sets',
+                  'counts': {k: len(v) for k, v in suites.items()}, 'specialties': '延后处理；保留 v1 信号集合',
                   'files_sha256': {str(p.relative_to(staging)): digest(p) for p in sorted(staging.rglob('*')) if p.is_file()}}
         dump(staging / 'manifest.json', bundle)
-        read_parent()  # Detect concurrent upstream changes before publishing.
+        read_parent()  # 发布前检测上游是否存在并发变更。
         if version_path.read_text() != old:
-            raise ValueError('VERSION changed during build')
+            raise ValueError('构建期间 VERSION 发生变化')
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=version_path.parent,
                                          prefix='.version-v2-', delete=False) as handle:
             version_tmp = Path(handle.name)
             handle.write(new_version)
         if output.exists():
-            raise FileExistsError('Output appeared during build')
+            raise FileExistsError('构建期间出现了同名输出')
         staging.rename(output)
         published = True
         version_tmp.replace(version_path)

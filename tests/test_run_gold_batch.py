@@ -31,6 +31,12 @@ class GoldBatchTests(unittest.TestCase):
         self.assertEqual(cfg['max_iterations'], 60)
         self.assertEqual(cfg['official_image'], record['pinned_ref'])
 
+    def test_storage_policy_requires_bounded_execution_and_retains_archives(self):
+        for policy, cleanup in [(None, False), ('execution.json', True)]:
+            with self.assertRaisesRegex(ValueError, '存储'):
+                self.api.build('registry.json', 'output', execution_policy=policy,
+                               cleanup=cleanup, storage_policy='storage.json')
+
     def test_resume_never_reexecutes_a_recorded_agent_run(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -54,6 +60,27 @@ class GoldBatchTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 self.assertEqual(self.api.main(), 0)
                 self.assertIs(build.call_args.args[4], expected)
+
+    def test_cli_next_one_and_explicit_new_case_limit(self):
+        for flags, expected in [(['--next-one'], 1), (['--max-new-cases', '2'], 2), ([], None)]:
+            with self.subTest(flags=flags), patch.object(sys, 'argv',
+                    ['batch_run', '--registry', 'registry.json', '--output', 'output', *flags]), \
+                    patch.object(self.api, 'build', return_value={'recorded_runs': 0, 'planned': 30, 'states': {}}) as build, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(self.api.main(), 0)
+                self.assertEqual(build.call_args.kwargs['max_new_cases'], expected)
+
+    def test_cli_rejects_invalid_or_conflicting_case_limits(self):
+        for flags in (['--limit', '0'], ['--limit', '-1'], ['--max-new-cases', '0'],
+                      ['--max-new-cases', '-2'], ['--next-one', '--max-new-cases', '2']):
+            with self.subTest(flags=flags), patch.object(sys, 'argv',
+                    ['batch_run', '--registry', 'registry.json', '--output', 'output', *flags]), \
+                    patch.object(self.api, 'build') as build, redirect_stdout(io.StringIO()), \
+                    patch('sys.stderr', new=io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    self.api.main()
+                self.assertEqual(error.exception.code, 2)
+                build.assert_not_called()
 
     def test_bounded_cleanup_rejects_failed_owned_cache_pruning(self):
         record = {'tag_ref': 'example/task:latest', 'pinned_ref': 'example/task@sha256:' + 'a' * 64,
@@ -87,7 +114,7 @@ class GoldBatchTests(unittest.TestCase):
 
 
 class GoldBatchStopTests(unittest.TestCase):
-    """Exercise the real coordinator with only Docker/model processes replaced."""
+    """通过受控外部依赖验证真实协调进程。"""
 
     def setUp(self):
         self.api = importlib.import_module('harness.batch_run')
@@ -112,9 +139,13 @@ class GoldBatchStopTests(unittest.TestCase):
         self.command_environments = []
         self.container_names = ''
         self.docker_exit = 0
+        self.timeout_inventory_environments = []
         self.start_patch('prepare_image', return_value=None)
         self.start_patch('command', side_effect=self.external_command)
         self.start_patch('subprocess.run', side_effect=self.docker_inventory)
+        # 协调进程测试不能依赖本机当前容量。
+        self.disk_usage = self.start_patch('shutil.disk_usage', return_value=
+            self.api.shutil._ntuple_diskusage(128 * 2**30, 64 * 2**30, 64 * 2**30))
         self.stdout = io.StringIO()
 
     def start_patch(self, name, **kwargs):
@@ -141,11 +172,15 @@ class GoldBatchStopTests(unittest.TestCase):
         if args[2] == 'harness.grading.grade_swebench':
             (Path(args[3]) / 'grading').mkdir()
             return self.grader_exit
-        raise AssertionError('Unexpected external command in orchestration test')
+        raise AssertionError('编排测试出现非预期的外部命令')
 
     def docker_inventory(self, args, **kwargs):
-        # The safety check must be read-only and include stopped containers.
+        # 安全检查必须只读，并包含已停止的容器。
         self.assertEqual(args[:3], ['docker', 'ps', '--all'])
+        if '{{.ID}}' in args:
+            self.assertIn('--no-trunc', args)
+            self.timeout_inventory_environments.append(kwargs.get('env'))
+            return subprocess.CompletedProcess(args, self.docker_exit, self.container_names, '')
         self.assertIn('{{.Names}}', args)
         return subprocess.CompletedProcess(args, self.docker_exit, self.container_names, '')
 
@@ -167,6 +202,279 @@ class GoldBatchStopTests(unittest.TestCase):
         path.write_text(json.dumps(value))
         return path
 
+    def test_stream_image_import_is_forwarded_and_frozen_in_baseline(self):
+        policy = self.bounded_policy()
+        def prepare_only(args, log, timeout, env=None):
+            self.commands.append(args)
+            return 1
+        with patch.object(self.api, 'bounded_command', side_effect=prepare_only):
+            result = self.build(execution_policy=policy, stream_image_import=True)
+        self.assert_stopped_at_first(result)
+        self.assertIn('--stream-import', self.commands[0])
+        baseline = json.loads((self.output / 'experiment.json').read_text())
+        self.assertEqual(baseline['image_import_transport'], 'oci-stream-v1')
+        with self.assertRaisesRegex(ValueError, '基线已变化'):
+            self.build(execution_policy=policy)
+
+    def test_stream_image_import_requires_bounded_execution_policy(self):
+        with self.assertRaises(ValueError):
+            self.build(stream_image_import=True)
+
+    def test_storage_policy_is_frozen_and_capacity_failure_never_starts_agent(self):
+        from contextlib import nullcontext
+        policy=self.bounded_policy()
+        storage=self.root/'storage.json'
+        value={'version':'bounded-image-storage-v1','reserve_bytes':10,'workspace_bytes':20,
+               'operation_timeout_seconds':300,'store':'.cache/harness-images'}
+        storage.write_text(json.dumps(value))
+        with patch('harness.runtime.image_retention.storage_lock',return_value=nullcontext()), \
+             patch('harness.runtime.image_retention.ensure_capacity',side_effect=RuntimeError('disk full')):
+            result=self.build(execution_policy=policy,storage_policy=storage)
+            self.assert_stopped_at_first(result)
+            self.assertEqual(self.commands,[])
+            baseline=json.loads((self.output/'experiment.json').read_text())
+            self.assertEqual(baseline['image_retention'],'verified-cold-store-v1')
+            self.assertEqual(baseline['storage'],value)
+            value['reserve_bytes']=11;storage.write_text(json.dumps(value))
+            with self.assertRaisesRegex(ValueError,'基线已变化'):
+                self.build(execution_policy=policy,storage_policy=storage)
+
+    def test_recovery_accepts_finalized_timeout_before_coordinator_saved_terminal_state(self):
+        self.write_timeout()
+        self.api.dump(self.output / 'cases' / self.keys[0] / 'state.json', {'stage':'agent_running'})
+        with patch.object(self.api, 'bounded_command') as invoke:
+            result = self.build(execution_policy=self.bounded_policy(),
+                                continue_on_agent_timeout=True, limit=1)
+        self.assertEqual(result['states'][self.keys[0]]['stage'], 'agent_failed')
+        self.assertEqual(result['processed_count'], 1)
+        self.assertEqual(result['valid_official_results'], 0)
+        self.assertEqual(result['agent_timeout_count'], 1)
+        invoke.assert_not_called()
+
+    def test_cli_stream_import_is_explicit(self):
+        for flags, expected in [([], False), (['--stream-image-import'], True)]:
+            with self.subTest(flags=flags), patch.object(sys, 'argv',
+                    ['batch_run', '--registry', 'r', '--output', 'o', *flags]), \
+                    patch.object(self.api, 'build', return_value={'recorded_runs':0,'states':{}}) as build, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(self.api.main(), 0)
+                self.assertIs(build.call_args.kwargs['stream_image_import'], expected)
+
+    def write_timeout(self, index=0, **overrides):
+        run = self.write_run(index, status='failed', termination_reason='AgentWallClockTimeout',
+            deadline_reason='AgentWallClockTimeout', partial_patch=False,
+            finished_at='2026-12-02T01:23:20+08:00', container_id='a' * 64,
+            config={'instance_id': self.keys[index], 'agent_timeout_seconds': 300},
+            source_files_sha256={'runner.py': 'a' * 64},
+            deadline_stop={'container_removed': True, 'verify_exit_code': 0,
+                           'model_calls_cancelled': True, 'reason': 'AgentWallClockTimeout'})
+        run.update(overrides)
+        folder = self.output / 'runs' / self.keys[index]
+        self.api.dump(folder / 'run.json', run)
+        self.api.dump(folder / 'task.json', {'instance_id': self.keys[index]})
+        (folder / 'events.jsonl').write_text('{"id":"last-action"}\n')
+        return run
+
+    def test_opt_in_timeout_continues_without_grading_or_repeating_failed_agent(self):
+        policy = self.bounded_policy()
+        def execute(args, log, timeout, env=None):
+            self.commands.append(args)
+            if args[2] == 'harness.runtime.run_gold_task':
+                target = Path(args[args.index('--output') + 1])
+                index = self.keys.index(target.name)
+                if index == 0:
+                    self.write_timeout(index)
+                    return 1
+                self.write_run(index)
+            elif args[2] == 'harness.grading.grade_swebench':
+                self.assertEqual(Path(args[3]).name, self.keys[1])
+                (Path(args[3]) / 'grading').mkdir()
+            return 0
+        with patch.object(self.api, 'bounded_command', side_effect=execute), \
+                patch.object(self.api, 'load_hard_grade', return_value={'status':'unresolved','resolved':False}):
+            result = self.build(execution_policy=policy, continue_on_agent_timeout=True)
+            self.assertEqual(result['states'][self.keys[0]]['stage'], 'agent_failed')
+            self.assertEqual(result['states'][self.keys[0]]['hard_status'], 'not_evaluated')
+            self.assertIsNone(result['states'][self.keys[0]]['resolved'])
+            self.assertEqual(result['states'][self.keys[1]]['stage'], 'completed')
+            self.assertEqual(result['processed_count'], 2)
+            self.assertEqual(result['agent_timeout_count'], 1)
+            self.assertEqual(result['valid_official_results'], 1)
+            before = len(self.commands)
+            self.build(execution_policy=policy, continue_on_agent_timeout=True)
+            self.assertEqual(len(self.commands), before)
+            with self.assertRaisesRegex(ValueError, '基线已变化'):
+                self.build(execution_policy=policy)
+
+    def test_timeout_option_does_not_continue_network_or_unverified_cleanup(self):
+        policy = self.bounded_policy()
+        for override in ({'termination_reason':'LLMServiceUnavailableError'},
+                         {'container_cleanup':'unverified'},
+                         {'deadline_stop':{'container_removed':False}},
+                         {'partial_patch':True}):
+            with self.subTest(override=override):
+                self.output = self.root / ('experiment-' + str(len(list(self.root.glob('experiment-*')))))
+                def execute(args, log, timeout, env=None):
+                    self.commands.append(args)
+                    if args[2] == 'harness.runtime.run_gold_task':
+                        self.write_timeout(**override)
+                        return 1
+                    return 0
+                with patch.object(self.api, 'bounded_command', side_effect=execute):
+                    result = self.build(execution_policy=policy, continue_on_agent_timeout=True)
+                self.assert_stopped_at_first(result)
+
+    def test_timeout_option_stops_if_owned_container_still_exists(self):
+        self.container_names = 'a' * 64 + '\n'
+        def execute(args, log, timeout, env=None):
+            if args[2] == 'harness.runtime.run_gold_task':
+                self.write_timeout()
+                return 1
+            return 0
+        with patch.object(self.api, 'bounded_command', side_effect=execute):
+            result = self.build(execution_policy=self.bounded_policy(), continue_on_agent_timeout=True)
+        self.assert_stopped_at_first(result)
+
+    def test_explicit_timeout_seed_retains_source_evidence_and_never_calls_grader(self):
+        self.write_timeout()
+        folder = self.output / 'runs' / self.keys[0]
+        mapping = {key: str(folder) if key == self.keys[0] else None for key in self.keys}
+        path = self.root / 'seeds.json'; self.api.dump(path, mapping)
+        records = self.api.load_registry(self.registry)
+        with self.assertRaises(ValueError):
+            self.api.load_seed_runs(path, records)
+        selected, sources = self.api.load_seed_runs(path, records, continue_on_agent_timeout=True)
+        self.assertEqual(selected[self.keys[0]]['stage'], 'agent_failed')
+        self.assertEqual(selected[self.keys[0]]['hard_status'], 'not_evaluated')
+        self.assertEqual(sources[str(folder / 'events.jsonl')], self.api.digest(folder / 'events.jsonl'))
+        (folder / 'events.jsonl').write_text('{}\n')
+        with self.assertRaises(ValueError):
+            self.api.verify_sources(sources)
+
+    def test_seed_option_rejects_other_failures_and_incomplete_timeout_evidence(self):
+        records = self.api.load_registry(self.registry)
+        path = self.root / 'seeds.json'; folder = self.output / 'runs' / self.keys[0]
+        self.api.dump(path, {key: str(folder) if key == self.keys[0] else None for key in self.keys})
+        for override in ({'termination_reason':'RepeatedFailedCommand'},
+                         {'container_cleanup':'unverified'}, {'finished_at':None},
+                         {'source_files_sha256':{}}, {'deadline_stop':{'container_removed':False}},
+                         {'config':{'instance_id':'wrong-task','agent_timeout_seconds':300}}):
+            with self.subTest(override=override):
+                self.write_timeout(**override)
+                with self.assertRaises(ValueError):
+                    self.api.load_seed_runs(path, records, continue_on_agent_timeout=True)
+
+    def test_cli_timeout_flag_is_explicit_and_failed_outcomes_do_not_fake_a_nonzero_exit(self):
+        result = {'recorded_runs':1, 'states':{'one':{'stage':'agent_failed','hard_status':'not_evaluated'}}}
+        for flags, expected in [([],False), (['--continue-on-agent-timeout'],True)]:
+            with patch.object(sys, 'argv', ['batch_run','--registry','registry.json','--output','output',*flags]), \
+                    patch.object(self.api,'build',return_value=result) as build, redirect_stdout(self.stdout):
+                self.assertEqual(self.api.main(),0)
+                self.assertEqual(build.call_args.kwargs['continue_on_agent_timeout'],expected)
+
+    def test_timeout_option_requires_explicit_execution_policy(self):
+        with self.assertRaises(ValueError):
+            self.build(continue_on_agent_timeout=True)
+        self.assertEqual(self.commands, [])
+
+    def test_timeout_cleanup_check_uses_the_agent_docker_environment(self):
+        profile, _ = self.environment_profile()
+        def execute(args, log, timeout, env=None):
+            if args[2] == 'harness.runtime.run_gold_task':
+                self.write_timeout()
+                return 1
+            return 0
+        with patch.object(self.api, 'bounded_command', side_effect=execute):
+            result = self.build(execution_policy=self.bounded_policy(),
+                continue_on_agent_timeout=True, agent_environment=profile, limit=1)
+        self.assertEqual(result['states'][self.keys[0]]['stage'], 'agent_failed')
+        self.assertIsNotNone(self.timeout_inventory_environments[0])
+        self.assertEqual(self.timeout_inventory_environments[0]['DOCKER_HOST'], 'unix:///agent.sock')
+
+    def test_timeout_seed_is_skipped_when_new_experiment_processes_next_case(self):
+        self.write_timeout()
+        folder = self.output / 'runs' / self.keys[0]
+        seeds = self.root / 'seeds.json'
+        self.api.dump(seeds, {key: str(folder) if key == self.keys[0] else None for key in self.keys})
+        self.output = self.root / 'new-experiment'
+        def execute(args, log, timeout, env=None):
+            if args[2] == 'harness.runtime.prepare_images':
+                self.assertEqual(args[args.index('--instance-id') + 1], self.keys[1])
+                return 0
+            return self.external_command(args, log, timeout, env)
+        with patch.object(self.api, 'bounded_command', side_effect=execute), \
+                patch.object(self.api, 'load_hard_grade', return_value={'status':'resolved','resolved':True}):
+            result = self.build(execution_policy=self.bounded_policy(), seed_run_map=seeds,
+                                continue_on_agent_timeout=True)
+        self.assertEqual(result['processed_count'], 2)
+        self.assertEqual(result['states'][self.keys[0]]['run_dir'], str(folder))
+        self.assertEqual(result['states'][self.keys[0]]['stage'], 'agent_failed')
+        self.assertEqual(result['states'][self.keys[1]]['stage'], 'completed')
+        self.assertFalse((self.output / 'runs' / self.keys[0]).exists())
+
+    def complete_prefix(self, count):
+        for index in range(count):
+            self.write_run(index)
+            self.api.dump(self.output / 'cases' / self.keys[index] / 'state.json',
+                          {'stage': 'completed', 'hard_status': 'resolved', 'resolved': True})
+
+    def test_next_one_skips_completed_prefix_and_stops_after_one_new_case(self):
+        self.complete_prefix(3)
+        with patch.object(self.api, 'load_hard_grade', return_value={'status': 'resolved', 'resolved': True}):
+            result = self.build(limit=None, max_new_cases=1)
+            self.assertEqual(result['states'][self.keys[3]]['stage'], 'completed')
+            self.assertEqual(result['states'][self.keys[4]]['stage'], 'pending')
+            self.assertEqual(result['valid_official_results'], 4)
+            self.assertFalse((self.output / 'runs' / self.keys[4]).exists())
+            resumed = self.build(limit=None, max_new_cases=1)
+        self.assertEqual(resumed['states'][self.keys[4]]['stage'], 'completed')
+        self.assertEqual(resumed['states'][self.keys[5]]['stage'], 'pending')
+        agents = [args for args in self.commands if args[2] == 'harness.runtime.run_gold_task']
+        self.assertEqual([Path(args[args.index('--output') + 1]).name for args in agents], self.keys[3:5])
+
+    def test_new_case_limit_preserves_existing_prefix_limit(self):
+        self.complete_prefix(3)
+        result = self.build(limit=3, max_new_cases=1)
+        self.assertEqual(result['states'][self.keys[3]]['stage'], 'pending')
+        self.assertEqual(self.commands, [])
+
+    def test_case_limits_reject_nonpositive_bool_and_noninteger_before_work(self):
+        for name in ('limit', 'max_new_cases'):
+            for value in (0, -1, True, False, 1.5, '1'):
+                with self.subTest(name=name, value=value):
+                    with self.assertRaisesRegex(ValueError, name):
+                        self.build(**{name: value})
+        self.assertEqual(self.commands, [])
+        self.assertFalse((self.output / 'experiment.json').exists())
+
+    def test_next_one_does_not_bypass_existing_investigation(self):
+        self.complete_prefix(3)
+        self.api.dump(self.output / 'cases' / self.keys[7] / 'state.json',
+                      {'stage': 'needs_investigation', 'error_type': 'AgentRepeatedToolFailure'})
+        result = self.build(limit=None, max_new_cases=1)
+        self.assertEqual(result['states'][self.keys[3]]['stage'], 'pending')
+        self.assertEqual(self.commands, [])
+
+    def test_next_one_stops_at_failed_preparation_without_starting_next_case(self):
+        self.complete_prefix(3)
+        with patch.object(self.api, 'prepare_image', side_effect=RuntimeError('preparation failed')):
+            result = self.build(limit=None, max_new_cases=1)
+        self.assertEqual(result['states'][self.keys[3]]['stage'], 'needs_investigation')
+        self.assertEqual(result['states'][self.keys[4]]['stage'], 'pending')
+        self.assertEqual(self.commands, [])
+
+    def test_bounded_baseline_binds_execution_guard_source(self):
+        policy = self.bounded_policy()
+        def execute(args, log, timeout, env=None):
+            if args[2] == 'harness.runtime.prepare_images':
+                return 1  # 检查冻结基线，不启动 Agent
+            self.fail('检查来源绑定不需要 Agent')
+        with patch.object(self.api, 'bounded_command', side_effect=execute):
+            self.build(execution_policy=policy, max_new_cases=1)
+        baseline = json.loads((self.output / 'experiment.json').read_text())
+        source = self.api.ROOT / 'harness/runtime/execution_guard.py'
+        self.assertEqual(baseline['source_files_sha256'][str(source)], self.api.digest(source))
+
     def test_default_api_retains_images_after_verifying_container_cleanup(self):
         with patch.object(self.api, 'cleanup_images') as cleanup, \
                 patch.object(self.api, 'load_hard_grade', return_value={'status': 'resolved', 'resolved': True}), \
@@ -177,7 +485,7 @@ class GoldBatchStopTests(unittest.TestCase):
         cleanup.assert_not_called()
         baseline = json.loads((self.output / 'experiment.json').read_text())
         self.assertEqual(baseline['image_retention'], 'keep')
-        with self.assertRaisesRegex(ValueError, 'baseline changed'):
+        with self.assertRaisesRegex(ValueError, '基线已变化'):
             self.api.build(self.registry, self.output, limit=1, cleanup=True)
 
     def test_five_minute_policy_forwards_mirror_and_stops_after_timeout(self):
@@ -196,7 +504,7 @@ class GoldBatchStopTests(unittest.TestCase):
                 self.write_run(status='failed', termination_reason='AgentWallClockTimeout')
                 return 1
             else:
-                self.fail('A timed-out task must not reach grading or the next task')
+                self.fail('超时任务不得进入判分或下一个任务')
             return 0
         with patch('harness.batch_run.bounded_command', side_effect=execute):
             result = self.build(execution_policy=path)
@@ -213,7 +521,7 @@ class GoldBatchStopTests(unittest.TestCase):
         with patch('harness.batch_run.bounded_command', side_effect=execute):
             result = self.build(execution_policy=policy)
             self.assert_stopped_at_first(result)
-            self.assertEqual(len(self.commands), 2)  # image preparation and one Agent attempt
+            self.assertEqual(len(self.commands), 2)  # 镜像准备和一次 Agent 尝试
             self.commands.clear()
             result = self.build(execution_policy=policy)
             self.assert_stopped_at_first(result)
@@ -261,7 +569,7 @@ class GoldBatchStopTests(unittest.TestCase):
 
     def test_resume_stops_before_any_work_when_any_case_needs_investigation(self):
         self.write_run()
-        # Even a later case may own a timed-out process; --limit cannot bypass it.
+        # 后续用例也可能拥有超时进程；--limit 不能绕过该限制。
         state = {'stage': 'needs_investigation', 'grader_exit_code': 124,
                  'error_type': 'OfficialGraderOuterTimeout'}
         self.api.dump(self.output / 'cases' / self.keys[5] / 'state.json', state)
@@ -301,7 +609,7 @@ class GoldBatchStopTests(unittest.TestCase):
                     result = self.build()
                 self.assert_stopped_at_first(result)
                 self.assertEqual(self.commands, [])
-                # Restore only our fixture state to exercise the next exception.
+                # 只恢复本测试的夹具状态，以验证下一种异常。
                 (self.output / 'cases' / self.keys[0] / 'state.json').unlink()
 
     def test_exact_official_container_remaining_after_grade_stops_batch(self):

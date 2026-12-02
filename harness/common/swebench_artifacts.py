@@ -1,4 +1,4 @@
-"""Small, testable boundaries between agent inputs, traces, and grading."""
+"""Agent 输入、轨迹和判分之间的小型可测试边界。"""
 
 
 def agent_input(row: dict) -> dict:

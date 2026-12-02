@@ -1,4 +1,4 @@
-"""Bounded, read-only failure diagnostics; never a submission or resume checkpoint."""
+"""有时限、只读的失败诊断；不能用作提交或恢复检查点。"""
 
 import base64
 import hashlib
@@ -16,8 +16,8 @@ FILE_LIMIT = 1024 * 1024
 TOTAL_LIMIT = 10 * FILE_LIMIT
 WIRE_LIMIT = 20 * FILE_LIMIT
 
-# Runs under the existing testbed Python, with cwd set by docker exec. It only
-# reads Git/worktree files and emits bounded JSON; no agent-provided code runs.
+# 在现有 testbed Python 下运行，由 docker exec 设置 cwd；仅
+# 读取 Git 及工作树文件并输出大小受限的 JSON，不执行 Agent 提供的代码。
 COLLECT_SCRIPT = r'''
 import base64, json, os, stat, subprocess, sys, threading, time
 ROOT = os.getcwd()
@@ -32,7 +32,7 @@ git = ['git', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
 def command(args, limit):
     remaining = DEADLINE - time.monotonic()
     if remaining <= 0:
-        raise TimeoutError('diagnostic deadline')
+        raise TimeoutError('诊断截止时间已到')
     process = subprocess.Popen(git + args, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, env=env, start_new_session=True)
     expired = threading.Event()
@@ -52,7 +52,7 @@ def command(args, limit):
             stop()
         code = process.wait(timeout=max(.1, DEADLINE - time.monotonic()))
         if expired.is_set() and not truncated:
-            raise TimeoutError('diagnostic deadline')
+            raise TimeoutError('诊断截止时间已到')
         return data[:limit], code, truncated
     finally:
         timer.cancel()
@@ -101,7 +101,7 @@ for raw in all_names[:1000]:
         if not safe(name):
             omissions.append({'reason': 'excluded_path'})
             continue
-        # Directory fds plus O_NOFOLLOW reject both final and ancestor symlinks.
+        # 目录文件描述符配合 O_NOFOLLOW，拒绝最终路径及其祖先中的符号链接。
         directory = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
         try:
             parts = name.split('/')
@@ -162,12 +162,12 @@ def _collect(container_id, base_commit, timeout_seconds):
         raw = process.stdout.read(WIRE_LIMIT + 1)
         if len(raw) > WIRE_LIMIT:
             stop()
-            raise ValueError('Failure evidence exceeded response limit')
+            raise ValueError('失败证据超出响应大小限制')
         code = process.wait(timeout=1)
         if expired.is_set():
-            raise TimeoutError('Failure evidence collection timed out')
+            raise TimeoutError('失败证据收集超时')
         if code:
-            raise RuntimeError('Failure evidence command failed')
+            raise RuntimeError('失败证据收集命令执行失败')
         return json.loads(raw)
     finally:
         timer.cancel()
@@ -179,17 +179,17 @@ def _collect(container_id, base_commit, timeout_seconds):
 
 def capture_failure(container_id, base_commit, output, secret_values, *, verified_stopped: bool,
                     timeout_seconds=30):
-    """Save diagnostics only after the caller verifies no tool is still running.
+    """仅在调用方确认没有工具仍在运行后保存诊断。
 
-    A timeout or uncertain execution state gets metadata only. Collected files
-    remain explicitly incomplete diagnostics, not an automatic resume source.
+    超时或执行状态不确定时仅保留元数据。收集的文件明确属于不完整诊断，
+    不能作为自动恢复来源。
     """
     if not isinstance(container_id, str) or re.fullmatch('[0-9a-f]{64}', container_id) is None:
-        raise ValueError('An exact container ID is required')
+        raise ValueError('必须提供完整准确的容器 ID')
     if not isinstance(base_commit, str) or re.fullmatch('[0-9a-f]{40}', base_commit) is None:
-        raise ValueError('An exact base commit is required')
+        raise ValueError('必须提供完整准确的基准提交')
     if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 30:
-        raise ValueError('Failure collection timeout must be within 30 seconds')
+        raise ValueError('失败证据收集超时必须在 30 秒以内')
     output = Path(output).resolve()
     destination = output / 'failure-evidence'
     destination.mkdir(exist_ok=False)
@@ -215,12 +215,12 @@ def capture_failure(container_id, base_commit, output, secret_values, *, verifie
             return result
         payload = _collect(container_id, base_commit, timeout_seconds)
         if not isinstance(payload, dict):
-            raise ValueError('Invalid evidence response')
+            raise ValueError('证据响应无效')
         for key, filename, cap in [('diff', 'tracked.diff', TOTAL_LIMIT), ('status', 'git-status.txt', FILE_LIMIT)]:
             item = payload[key]
             content = base64.b64decode(item['data'], validate=True)
             if len(content) > cap:
-                raise ValueError('Oversized evidence response')
+                raise ValueError('证据响应过大')
             if key == 'diff':
                 used += len(content)
             if item['exit_code'] or item['truncated']:
@@ -231,7 +231,7 @@ def capture_failure(container_id, base_commit, output, secret_values, *, verifie
                 result['omissions'].append({'reason': key + '_non_utf8'})
         files = payload['untracked']
         if not isinstance(files, list) or len(files) > 1000:
-            raise ValueError('Invalid untracked file list')
+            raise ValueError('未跟踪文件列表无效')
         for index, item in enumerate(files):
             try:
                 if not _safe_name(item['path']):
@@ -248,7 +248,7 @@ def capture_failure(container_id, base_commit, output, secret_values, *, verifie
                            'nonregular_or_size_limit', 'size_limit', 'unreadable_symlink_or_non_utf8',
                            'file_count_limit'}
         for item in payload.get('omissions', [])[:1001]:
-            # Preserve only known codes, never free-form container strings/paths.
+            # 只保留已知代码，不保留容器提供的任意字符串或路径。
             reason = item.get('reason') if isinstance(item, dict) else None
             result['omissions'].append({'reason': reason if reason in allowed_reasons else 'container_collection_omission'})
         result.update(status='captured', reason='verified_stop_diagnostic_snapshot', captured_bytes=used)

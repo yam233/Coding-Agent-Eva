@@ -1,9 +1,10 @@
-"""Pinned image preparation must stop promptly and reuse only verified bytes."""
+"""锁定镜像的准备必须及时停止，并且只能复用已校验字节。"""
 
 import hashlib
 from http.client import IncompleteRead
 import importlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -39,6 +40,20 @@ def registry_fixture(root):
     path = root / 'registry.json'
     path.write_text(json.dumps({'instances': [record]}))
     return path, record
+
+
+def stream_prepare_fixture(root):
+    path, row = registry_fixture(root)
+    cache = root / '.cache/harness-images/blobs/sha256'
+    cache.mkdir(parents=True)
+    (cache / row['image_config']['digest'][7:]).write_bytes(
+        b'{"architecture":"amd64","os":"linux","rootfs":{"diff_ids":[]}}')
+    (root / 'config').mkdir()
+    (root / 'config/swebench-agent-binary.json').write_text(json.dumps({'binary_sha256': 'a' * 64}))
+    dockerfile = root / 'docker/swebench-agent/Dockerfile'
+    dockerfile.parent.mkdir(parents=True)
+    dockerfile.write_text('# test recipe\n')
+    return path, row
 
 
 class Response:
@@ -90,6 +105,22 @@ class PrepareImagesTests(unittest.TestCase):
         path.write_text(json.dumps(value))
         with self.assertRaises(ValueError):
             self.api.load_record(path, row['instance_id'])
+
+    def test_missing_cold_record_allows_first_build_without_docker_or_network(self):
+        self.assertTrue(hasattr(self.api, 'restore_cached_agent'))
+        with patch.object(self.api, 'inspect_image', side_effect=AssertionError('非预期的 Docker 调用')):
+            self.assertIsNone(self.api.restore_cached_agent('agent:case', self.root, self.root,
+                                                           {}, self.api.Budget(30)))
+
+    def test_cold_restore_rejects_changed_recipe_before_agent_execution(self):
+        self.assertTrue(hasattr(self.api, 'restore_cached_agent'))
+        folder=self.root/'records';folder.mkdir()
+        (folder/(hashlib.sha256(b'agent:case').hexdigest()+'.json')).write_text('{}')
+        with patch('harness.runtime.image_store.restore_image', return_value={}), \
+             patch.object(self.api,'inspect_image', return_value={'Config':{'Labels':{}}}):
+            with self.assertRaisesRegex(ValueError, '配方'):
+                self.api.restore_cached_agent('agent:case',self.root,self.root,
+                                             {'sha256':'a','apt_mirror':''},self.api.Budget(30))
 
     def test_registry_pin_and_config_digest_must_agree(self):
         path, row = registry_fixture(self.root)
@@ -183,6 +214,222 @@ class PrepareImagesTests(unittest.TestCase):
                                  self.api.Budget(.15), self.root / 'command.log')
         self.assertLess(time.monotonic() - start, 1.0)
 
+    def test_stream_archive_delivers_tar_and_hash_without_storing_archive_or_child_output(self):
+        self.assertIsNotNone(getattr(self.api, 'stream_archive', None))
+        blob = self.root / 'blob'
+        blob.write_bytes(b'verified layer bytes')
+        received = self.root / 'received.json'
+        program = ('import hashlib,io,json,pathlib,sys,tarfile; '
+                   'sys.stdout.write("token-do-not-log"*10000); sys.stdout.flush(); '
+                   'sys.stderr.write("token-do-not-log"*10000); sys.stderr.flush(); '
+                   'data=sys.stdin.buffer.read(); '
+                   'archive=tarfile.open(fileobj=io.BytesIO(data)); '
+                   'value={"bytes":len(data),"sha256":"sha256:"+hashlib.sha256(data).hexdigest(),'
+                   '"members":{m.name:archive.extractfile(m).read().decode() for m in archive}}; '
+                   f'pathlib.Path({str(received)!r}).write_text(json.dumps(value))')
+        audit, log = {}, self.root / 'import.log'
+        self.api.stream_archive([(blob, 'blobs/sha256/fixture')],
+                                [sys.executable, '-c', program], self.api.Budget(5), log, audit)
+        value = json.loads(received.read_text())
+        self.assertEqual(value['members'], {'blobs/sha256/fixture': 'verified layer bytes'})
+        self.assertEqual(audit['stream_sha256'], value['sha256'])
+        self.assertEqual(audit['stream_bytes'], value['bytes'])
+        self.assertTrue(audit['stream_completed'])
+        self.assertFalse(list(self.root.rglob('*.tar')))
+        self.assertNotIn('token-do-not-log', log.read_text() + json.dumps(audit))
+        self.assertEqual(blob.read_bytes(), b'verified layer bytes')
+
+    def test_stream_archive_nonzero_reader_is_not_marked_complete(self):
+        self.assertIsNotNone(getattr(self.api, 'stream_archive', None))
+        blob = self.root / 'blob'
+        blob.write_bytes(b'reusable bytes')
+        audit = {}
+        with self.assertRaises(RuntimeError):
+            self.api.stream_archive([(blob, 'blob')],
+                                    [sys.executable, '-c', 'import sys; sys.stdin.buffer.read(); sys.exit(7)'],
+                                    self.api.Budget(5), self.root / 'import.log', audit)
+        self.assertFalse(audit['stream_completed'])
+        self.assertEqual(blob.read_bytes(), b'reusable bytes')
+
+    def test_stream_archive_stalled_stdin_cancels_only_its_own_group(self):
+        self.assertIsNotNone(getattr(self.api, 'stream_archive', None))
+        blob = self.root / 'blob'
+        blob.write_bytes(b'x' * (2 * 1024 * 1024))
+        audit, log = {}, self.root / 'import.log'
+        survivor = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                   start_new_session=True)
+        try:
+            started = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                self.api.stream_archive([(blob, 'blob')],
+                                        [sys.executable, '-c', 'import time; time.sleep(30)'],
+                                        self.api.Budget(.15), log, audit)
+            self.assertLess(time.monotonic() - started, 2)
+            self.assertFalse(audit['stream_completed'])
+            self.assertIsNone(survivor.poll())
+            group = json.loads(log.read_text().splitlines()[0])['process_group']
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(group, 0)
+            self.assertEqual(blob.stat().st_size, 2 * 1024 * 1024)
+        finally:
+            survivor.terminate()
+            survivor.wait(timeout=2)
+
+    def test_stream_archive_closed_stdin_preserves_blob_and_reaps_reader(self):
+        blob = self.root / 'blob'
+        blob.write_bytes(b'x' * (2 * 1024 * 1024))
+        audit, log = {}, self.root / 'import.log'
+        with self.assertRaises(BrokenPipeError):
+            self.api.stream_archive([(blob, 'blob')],
+                                    [sys.executable, '-c', 'import os,time; os.close(0); time.sleep(30)'],
+                                    self.api.Budget(5), log, audit)
+        self.assertFalse(audit['stream_completed'])
+        self.assertEqual(blob.stat().st_size, 2 * 1024 * 1024)
+        group = json.loads(log.read_text().splitlines()[0])['process_group']
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(group, 0)
+
+    def test_stream_archive_alarm_cancels_stalled_write_without_resource_leaks(self):
+        blob = self.root / 'blob'
+        blob.write_bytes(b'x' * (2 * 1024 * 1024))
+        budget, audit, log = self.api.Budget(.15), {}, self.root / 'import.log'
+        with warnings.catch_warnings(record=True) as emitted:
+            warnings.simplefilter('always', ResourceWarning)
+            with self.assertRaises(TimeoutError), self.api.wall_deadline(budget):
+                self.api.stream_archive([(blob, 'blob')],
+                                        [sys.executable, '-c', 'import time; time.sleep(30)'], budget, log, audit)
+        self.assertFalse([warning for warning in emitted if warning.category is ResourceWarning])
+        self.assertFalse(audit['stream_completed'])
+        group = json.loads(log.read_text().splitlines()[0])['process_group']
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(group, 0)
+
+    def test_stream_archive_sigterm_cancels_stalled_writer_group(self):
+        blob, log = self.root / 'blob', self.root / 'sigterm-import.log'
+        blob.write_bytes(b'x' * (2 * 1024 * 1024))
+        code = ('import sys; from pathlib import Path\n'
+                'from harness.runtime.prepare_images import Budget,wall_deadline,stream_archive\n'
+                'budget=Budget(20)\n'
+                'with wall_deadline(budget):\n'
+                f' stream_archive([(Path({str(blob)!r}),"blob")],'
+                '[sys.executable,"-c","import time; time.sleep(30)"],'
+                f'budget,Path({str(log)!r}),{{}})\n')
+        helper = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, start_new_session=True)
+        group = None
+        try:
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                if log.exists() and log.stat().st_size:
+                    group = json.loads(log.read_text().splitlines()[0])['process_group']
+                    break
+                time.sleep(.02)
+            self.assertIsNotNone(group, '辅助进程未启动流读取器')
+            os.kill(helper.pid, signal.SIGTERM)
+            helper.communicate(timeout=3)
+            self.assertNotEqual(helper.returncode, 0)
+            self.assertFalse(json.loads(log.read_text().splitlines()[-1])['stream_completed'])
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(group, 0)
+        finally:
+            for owned_group in (group, helper.pid):
+                if owned_group is not None:
+                    try:
+                        os.killpg(owned_group, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            helper.communicate(timeout=2)
+
+    def test_build_layout_checks_all_cached_blobs_without_creating_tar(self):
+        self.assertIsNotNone(getattr(self.api, 'build_layout', None))
+        path, row = registry_fixture(self.root)
+        manifest = json.loads(row['amd64_manifest']['raw_json'])
+        cache = self.root / '.cache/harness-images/blobs/sha256'
+        cache.mkdir(parents=True)
+        config = cache / row['image_config']['digest'][7:]
+        config.write_bytes(b'{"architecture":"amd64","os":"linux","rootfs":{"diff_ids":[]}}')
+        output = self.root / 'case'
+        output.mkdir()
+        audit = {'blobs': [], 'network_errors': []}
+        with patch.object(self.api, 'ROOT', self.root):
+            members = self.api.build_layout(row, manifest, output, 'http://127.0.0.1:7890',
+                                           self.api.Budget(5), audit)
+        self.assertEqual([name for _, name in members], [
+            'oci-layout', 'index.json', 'blobs/sha256/' + row['amd64_manifest']['digest'][7:],
+            'blobs/sha256/' + row['image_config']['digest'][7:]])
+        self.assertFalse(list(output.glob('*.tar')))
+        self.assertEqual(audit['blobs'][0]['origin'], 'verified_cache')
+        self.assertTrue(config.exists())
+        config.write_bytes(b'corrupt')
+        with patch.object(self.api, 'ROOT', self.root), self.assertRaises(ValueError):
+            self.api.build_layout(row, manifest, output, 'http://127.0.0.1:7890', self.api.Budget(5), audit)
+        self.assertEqual(config.read_bytes(), b'corrupt')
+
+    def test_prepare_stream_import_preserves_existing_tar_and_checks_final_pin(self):
+        self.assertIn('stream_import', inspect.signature(self.api.prepare).parameters)
+        path, row = stream_prepare_fixture(self.root)
+        official = {'Id': 'official-id', 'Architecture': 'amd64', 'Os': 'linux',
+                    'Descriptor': {'digest': row['amd64_manifest']['digest']}, 'RootFS': {'Layers': []}}
+        real_popen = subprocess.Popen
+        observed = self.root / 'received.json'
+        reader = ('import io,json,pathlib,sys,tarfile; data=sys.stdin.buffer.read(); '
+                  'archive=tarfile.open(fileobj=io.BytesIO(data)); '
+                  f'pathlib.Path({str(observed)!r}).write_text(json.dumps(archive.getnames()))')
+        def local_reader(args, **kwargs):
+            self.assertEqual(args, ['docker', 'load', '--platform', 'linux/amd64'])
+            return real_popen([sys.executable, '-c', reader], **kwargs)
+        with patch.object(self.api, 'ROOT', self.root):
+            recipe = self.api.agent_recipe(row, None, self.api.Budget(5))
+            agent = dict(official, Id='agent-id', Config={'Env': [], 'Labels': {
+                self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: ''}})
+            for valid_pin in (True, False):
+                with self.subTest(valid_pin=valid_pin):
+                    output = self.root / str(valid_pin)
+                    output.mkdir()
+                    prior_archive = output / 'official.oci.tar'
+                    prior_archive.write_bytes(b'keep this existing archive')
+                    imported = official if valid_pin else dict(official, Descriptor={'digest': 'wrong'})
+                    with patch.object(self.api, 'inspect_image', side_effect=[None, imported, agent]), \
+                            patch.object(self.api.subprocess, 'Popen', side_effect=local_reader), \
+                            redirect_stdout(io.StringIO()):
+                        if valid_pin:
+                            result = self.api.prepare(path, row['instance_id'], output, timeout=5, stream_import=True)
+                            self.assertEqual(result['status'], 'ready')
+                            self.assertTrue(result['stream_completed'])
+                            self.assertEqual(result['import_mode'], 'stream')
+                        else:
+                            with self.assertRaises(ValueError):
+                                self.api.prepare(path, row['instance_id'], output, timeout=5, stream_import=True)
+                            result = json.loads(next(output.glob('image-preparation-*.json')).read_text())
+                            self.assertEqual(result['status'], 'needs_investigation')
+                            self.assertFalse((output / 'images.json').exists())
+                    self.assertEqual(prior_archive.read_bytes(), b'keep this existing archive')
+                    self.assertEqual(list(output.glob('*.tar')), [prior_archive])
+                    self.assertEqual(json.loads(observed.read_text()), ['oci-layout', 'index.json',
+                        'blobs/sha256/' + row['amd64_manifest']['digest'][7:],
+                        'blobs/sha256/' + row['image_config']['digest'][7:]])
+
+    def test_prepare_stream_failure_keeps_verified_blobs_and_failure_audit(self):
+        self.assertIn('stream_import', inspect.signature(self.api.prepare).parameters)
+        path, row = stream_prepare_fixture(self.root)
+        real_popen = subprocess.Popen
+        def failed_reader(args, **kwargs):
+            return real_popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read(); sys.exit(7)'], **kwargs)
+        output = self.root / 'case'
+        with patch.object(self.api, 'ROOT', self.root), \
+                patch.object(self.api, 'inspect_image', return_value=None), \
+                patch.object(self.api.subprocess, 'Popen', side_effect=failed_reader), \
+                redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+            self.api.prepare(path, row['instance_id'], output, timeout=5, stream_import=True)
+        report = json.loads(next(output.glob('image-preparation-*.json')).read_text())
+        self.assertEqual(report['status'], 'needs_investigation')
+        self.assertFalse(report['stream_completed'])
+        self.assertFalse((output / 'images.json').exists())
+        self.assertFalse(list(output.glob('*.tar')))
+        cached = self.root / '.cache/harness-images/blobs/sha256' / row['image_config']['digest'][7:]
+        self.assertEqual(descriptor(cached.read_bytes()), descriptor(
+            b'{"architecture":"amd64","os":"linux","rootfs":{"diff_ids":[]}}'))
+
     def test_prepare_uses_cached_images_without_network_or_build(self):
         path, row = registry_fixture(self.root)
         official = {'Id': row['amd64_manifest']['digest'], 'Architecture': 'amd64', 'Os': 'linux',
@@ -191,7 +438,7 @@ class PrepareImagesTests(unittest.TestCase):
         agent = dict(official, Id='agent-id', Config={'Env': ['SAFE=1'], 'Labels': {
             self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: ''}})
         with patch.object(self.api, 'inspect_image', side_effect=[official, agent]), \
-                patch.object(self.api, 'run_command', side_effect=AssertionError('must not build or download')), \
+                patch.object(self.api, 'run_command', side_effect=AssertionError('不得构建或下载')), \
                 redirect_stdout(io.StringIO()):
             result = self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5)
         self.assertEqual(result['status'], 'ready')
@@ -244,11 +491,11 @@ class PrepareImagesTests(unittest.TestCase):
                 patch.object(self.api, 'run_command', side_effect=subprocess.TimeoutExpired('docker load', .1)), \
                 redirect_stdout(io.StringIO()):
             with self.assertRaises(subprocess.TimeoutExpired):
-                self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5)
+                self.api.prepare(path, row['instance_id'], self.root / 'case', timeout=5, stream_import=True)
         report = json.loads(next((self.root / 'case').glob('image-preparation-*.json')).read_text())
         self.assertEqual(report['status'], 'needs_investigation')
         self.assertEqual(report['stage'], 'import_archive')
-        self.assertIn('daemon', report['note'])
+        self.assertIn('守护进程', report['note'])
         self.assertEqual(archive.read_bytes(), b'prior')
 
     def test_build_timeout_keeps_prior_cache_inventory_for_scoped_cleanup(self):
@@ -283,13 +530,34 @@ class PrepareImagesTests(unittest.TestCase):
         path, row = registry_fixture(self.root)
         recipe = self.api.agent_recipe(row, None, self.api.Budget(5))
         mirror_recipe = self.api.agent_recipe(row, self.api.APT_MIRROR, self.api.Budget(5))
+        ustc_recipe = self.api.agent_recipe(row, 'https://mirrors.ustc.edu.cn/ubuntu/', self.api.Budget(5))
         self.assertNotEqual(recipe['sha256'], mirror_recipe['sha256'])
+        self.assertNotEqual(mirror_recipe['sha256'], ustc_recipe['sha256'])
+        self.assertEqual(ustc_recipe['apt_mirror'], 'https://mirrors.ustc.edu.cn/ubuntu/')
         labels = {self.api.RECIPE_LABEL: recipe['sha256'], self.api.MIRROR_LABEL: ''}
         self.assertTrue(self.api.recipe_matches({'Config': {'Labels': labels}}, recipe))
         self.assertFalse(self.api.recipe_matches({'Config': {'Labels': labels}}, mirror_recipe))
         self.assertFalse(self.api.recipe_matches({'Config': {}}, recipe))
         with self.assertRaises(ValueError):
             self.api.agent_recipe(row, 'http://unapproved.example/ubuntu', self.api.Budget(5))
+
+    def test_cli_accepts_approved_mirrors_and_rejects_unknown_mirrors(self):
+        for mirror, expected_exit in [('https://mirrors.aliyun.com/ubuntu/', 1),
+                                      ('https://mirrors.ustc.edu.cn/ubuntu/', 1),
+                                      ('https://unapproved.example/ubuntu/', 2)]:
+            with self.subTest(mirror=mirror):
+                result = subprocess.run(
+                    [sys.executable, '-m', 'harness.runtime.prepare_images',
+                     '--registry', str(self.root / 'missing-registry.json'),
+                     '--instance-id', 'sympy__sympy-19007', '--output', str(self.root / 'case'),
+                     '--apt-mirror', mirror],
+                    cwd=self.api.ROOT, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, expected_exit, result.stderr)
+                if expected_exit == 1:
+                    self.assertEqual(json.loads(result.stdout)['error_type'], 'FileNotFoundError')
+                else:
+                    self.assertIn('invalid choice', result.stderr)
+                self.assertFalse((self.root / 'case').exists())
 
     def test_apt_network_detector_requires_real_fetch_error_context(self):
         self.assertIsNotNone(getattr(self.api, 'AptFailureDetector', None))
@@ -323,7 +591,7 @@ class PrepareImagesTests(unittest.TestCase):
             self.api.run_build([sys.executable, '-c', program], self.api.Budget(10), log)
         self.assertLess(time.monotonic() - start, 3)
         group = json.loads(log.read_text().splitlines()[0])['process_group']
-        # The owned grandchild must not be left running after cancelling its parent.
+        # 取消父进程后，所拥有的孙进程不能继续运行。
         for _ in range(20):
             try:
                 os.killpg(group, 0)
@@ -331,7 +599,7 @@ class PrepareImagesTests(unittest.TestCase):
                 break
             time.sleep(.05)
         else:
-            self.fail('Owned process group remains after APT failure')
+            self.fail('APT 失败后所拥有的进程组仍然存在')
         self.assertTrue(child_pid_file.exists())
 
     def test_build_budget_timeout_cancels_owned_process_group(self):
@@ -423,7 +691,7 @@ class PrepareImagesTests(unittest.TestCase):
                     group = json.loads(log.read_text().splitlines()[0])['process_group']
                     break
                 time.sleep(.02)
-            self.assertIsNotNone(group, 'Helper did not start its child build')
+            self.assertIsNotNone(group, '辅助进程未启动构建子进程')
             os.killpg(helper.pid, signal.SIGTERM)
             helper.communicate(timeout=3)
             self.assertNotEqual(helper.returncode, 0)
@@ -468,7 +736,7 @@ class PrepareImagesTests(unittest.TestCase):
                     until = time.monotonic() + 3
                     while time.monotonic() < until and not marker.exists():
                         time.sleep(.01)
-                    self.assertTrue(marker.exists(), 'Build child did not enter cancellation')
+                    self.assertTrue(marker.exists(), '构建子进程未进入取消流程')
                     group = json.loads(log.read_text().splitlines()[0])['process_group']
                     os.kill(helper.pid, second_signal)
                     helper.communicate(timeout=3)

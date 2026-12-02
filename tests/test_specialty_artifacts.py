@@ -33,7 +33,7 @@ class SpecialtyArtifactsTests(unittest.TestCase):
         self.assertEqual(result['reference']['returncode'], 0)
         bad = fixture()
         bad['reference_files'] = bad['repo_files']
-        with self.assertRaisesRegex(ValueError, 'reference'):
+        with self.assertRaisesRegex(ValueError, '参考'):
             self.api.selfcheck_case(bad)
 
     def test_expected_blocker_is_not_counted_as_agent_success(self):
@@ -45,7 +45,7 @@ class SpecialtyArtifactsTests(unittest.TestCase):
         self.assertIsNone(result['reference'])
         self.assertFalse(result['agent_executed'])
         row['expected_baseline_signal'] = 'different failure'
-        with self.assertRaisesRegex(ValueError, 'baseline'):
+        with self.assertRaisesRegex(ValueError, '基线'):
             self.api.selfcheck_case(row)
 
     def test_refuses_traversal_absolute_paths_and_file_directory_collisions(self):
@@ -84,18 +84,18 @@ class SpecialtyArtifactsTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 self.api.materialize(bundle, 'syn-test-001', out)
             (bundle / 'cases/syn-test-001/repo-files.json').write_text('{}')
-            with self.assertRaisesRegex(ValueError, 'checksum'):
+            with self.assertRaisesRegex(ValueError, '校验值'):
                 self.api.materialize(bundle, 'syn-test-001', root / 'tampered')
             self.assertFalse((root / 'tampered').exists())
 
     def test_selfcheck_rejects_false_failure_and_timeout(self):
         row = fixture()
         row['repo_files'] = copy.deepcopy(row['reference_files'])
-        with self.assertRaisesRegex(ValueError, 'baseline'):
+        with self.assertRaisesRegex(ValueError, '基线'):
             self.api.selfcheck_case(row)
         row = fixture()
         row['oracle_files'] = {'test_oracle.py': 'while True: pass\n'}
-        with self.assertRaisesRegex(ValueError, 'timeout'):
+        with self.assertRaisesRegex(ValueError, '超时'):
             self.api.selfcheck_case(row, timeout=0.1)
 
 

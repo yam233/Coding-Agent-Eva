@@ -1,7 +1,7 @@
-"""Resolve exact historical source bytes without rewriting frozen manifests.
+"""解析精确的历史源码字节，不重写冻结清单。
 
-The archive is evidence, never an import location. Its index is pinned here;
-only the recorded old path and SHA-256 pair can select a historical snapshot.
+归档仅作为证据，不作为导入位置。归档索引在此固定；
+只有已记录的旧路径与 SHA-256 组合才能选择历史快照。
 """
 
 import hashlib
@@ -24,25 +24,25 @@ def _source_name(name):
             or '\\' in name or '\x00' in name
             or PurePosixPath(name).is_absolute()
             or any(part in ('', '.', '..') for part in name.split('/'))):
-        raise ValueError('Source must be a canonical relative path inside harness')
+        raise ValueError('来源必须是 harness 内的规范相对路径')
     return name
 
 
 def _hash(value):
     if not isinstance(value, str) or re.fullmatch('[0-9a-f]{64}', value) is None:
-        raise ValueError('Expected a lowercase SHA-256 source hash')
+        raise ValueError('源文件哈希必须为小写 SHA-256')
     return value
 
 
 def _path(root, name):
-    """Check every component before following a source or archive path."""
+    """沿源文件或归档路径访问前，检查每个路径分量。"""
     path = root
     for part in name.split('/'):
         path = path / part
         if path.is_symlink():
-            raise ValueError('Symlinks are not permitted in source provenance')
+            raise ValueError('来源溯源不允许使用符号链接')
     if not path.resolve().is_relative_to(root):
-        raise ValueError('Source provenance escapes the repository root')
+        raise ValueError('来源溯源路径超出仓库根目录')
     return path
 
 
@@ -50,7 +50,7 @@ def _unique(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError('Duplicate archive index key')
+            raise ValueError('归档索引键重复')
         result[key] = value
     return result
 
@@ -59,34 +59,34 @@ def _archive_entries(root):
     index = _path(root, ARCHIVE + '/index.json')
     raw = index.read_bytes()
     if _digest(raw) != ARCHIVE_INDEX_SHA256:
-        raise ValueError('Historical source archive index checksum mismatch')
+        raise ValueError('历史源码归档索引校验值不匹配')
     value = json.loads(raw, object_pairs_hook=_unique)
     if (not isinstance(value, dict) or set(value) != {'version', 'entries'}
             or value['version'] != 'harness-source-archive-v1'
             or not isinstance(value['entries'], list)):
-        raise ValueError('Invalid historical source archive index')
+        raise ValueError('历史源码归档索引无效')
     entries = {}
     for entry in value['entries']:
         if not isinstance(entry, dict) or set(entry) != {'path', 'sha256', 'snapshot'}:
-            raise ValueError('Invalid historical source archive entry')
+            raise ValueError('历史源码归档条目无效')
         name, expected = _source_name(entry['path']), _hash(entry['sha256'])
         if entry['snapshot'] != expected + '.txt' or (name, expected) in entries:
-            raise ValueError('Invalid or duplicate historical source archive entry')
+            raise ValueError('历史源码归档条目无效或重复')
         entries[name, expected] = entry['snapshot']
     return entries
 
 
 def resolve_source(name, expected, root=ROOT) -> Path:
-    """Return a matching current source or a strictly registered exact snapshot.
+    """返回匹配的当前源码，或已严格登记的精确快照。
 
-    A changed current implementation is permitted only when the requested old
-    bytes are present in the pinned archive. Unknown path/hash pairs, modified
-    snapshots, path traversal and symlinks are rejected rather than substituted.
+    只有固定归档中存在所请求的旧字节时，才允许当前实现已变化。
+    未知的路径与哈希组合、被修改的快照、路径穿越和符号链接一律拒绝，
+    不使用替代内容。
     """
     name, expected = _source_name(name), _hash(expected)
     root = Path(root)
     if root.is_symlink():
-        raise ValueError('Repository root must not be a symlink')
+        raise ValueError('仓库根目录不能是符号链接')
     root = root.resolve(strict=True)
     current = _path(root, name)
     if current.is_file() and _digest(current.read_bytes()) == expected:
@@ -94,8 +94,8 @@ def resolve_source(name, expected, root=ROOT) -> Path:
     entries = _archive_entries(root)
     snapshot = entries.get((name, expected))
     if snapshot is None:
-        raise ValueError(f'Unknown historical source path/hash pair: {name}')
+        raise ValueError(f'未知的历史源码路径与哈希组合：{name}')
     archived = _path(root, ARCHIVE + '/' + snapshot)
     if not archived.is_file() or _digest(archived.read_bytes()) != expected:
-        raise ValueError(f'Historical source snapshot checksum mismatch: {name}')
+        raise ValueError(f'历史源码快照校验值不匹配：{name}')
     return archived

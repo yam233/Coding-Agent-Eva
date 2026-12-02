@@ -1,4 +1,4 @@
-"""Bind real trajectories, compare independent reviews, and publish validated gold."""
+"""绑定真实轨迹，比较独立评审，并发布已验证的黄金标签。"""
 
 import argparse
 from copy import deepcopy
@@ -30,9 +30,9 @@ def _bytes(path, sources, expected=None):
     content = path.read_bytes()
     actual = hashlib.sha256(content).hexdigest()
     if expected is not None and actual != expected:
-        raise ValueError(f'Source checksum mismatch: {path}')
+        raise ValueError(f'源文件校验值不匹配：{path}')
     if str(path) in sources and sources[str(path)] != actual:
-        raise ValueError(f'Source changed while reading: {path}')
+        raise ValueError(f'读取期间源文件发生变化：{path}')
     sources[str(path)] = actual
     return content
 
@@ -48,7 +48,7 @@ def _lines(path, sources):
             continue
         value = json.loads(line)
         if not isinstance(value, dict):
-            raise ValueError('JSONL records must be objects')
+            raise ValueError('JSONL 记录必须是对象')
         rows.append(value)
     return rows
 
@@ -62,14 +62,14 @@ def _child(root, name):
     root = Path(root).resolve()
     path = root / name
     if not path.resolve().is_relative_to(root) or any(p.is_symlink() for p in [path, *path.parents] if p.is_relative_to(root)):
-        raise ValueError('Source path escapes its dataset or uses a symlink')
+        raise ValueError('源路径超出所属数据集或使用了符号链接')
     return path
 
 
 def _check_sources(sources):
     for path, wanted in sources.items():
         if not Path(path).is_file() or digest(path) != wanted:
-            raise ValueError(f'Source changed or missing: {path}')
+            raise ValueError(f'源文件发生变化或缺失：{path}')
 
 
 def _context(candidates):
@@ -93,14 +93,14 @@ def _context(candidates):
 def _output(path, protected=(), allow_data=False):
     path = Path(path).resolve()
     if path.exists():
-        raise FileExistsError(f'Refusing existing output: {path}')
+        raise FileExistsError(f'拒绝使用已有输出：{path}')
     data = (ROOT / 'data').resolve()
     if path.is_relative_to(data):
         if not allow_data or not path.is_relative_to(data / 'processed'):
-            raise ValueError('Workflow output points into protected data')
+            raise ValueError('工作流输出指向受保护的数据')
         protected = [*protected, *(p for p in (data / 'processed').iterdir() if p.is_dir())]
     if any(path.is_relative_to(Path(p).resolve()) for p in protected):
-        raise ValueError('Workflow output points into a source directory')
+        raise ValueError('工作流输出指向源目录')
     return path
 
 
@@ -108,26 +108,26 @@ def _bind_run(run_dir, row, sources):
     run_dir = Path(run_dir).resolve()
     run = _json(run_dir / 'run.json', sources)
     if not isinstance(run, dict) or run.get('instance_id') != row['instance_id']:
-        raise ValueError('Run instance differs from selected task')
+        raise ValueError('运行实例与所选任务不一致')
     if run.get('base_commit') != row['base_commit']:
-        raise ValueError('Run base_commit differs from selected task')
+        raise ValueError('运行 base_commit 与所选任务不一致')
     if 'repo' in run and run['repo'] != row['repo']:
-        raise ValueError('Run repository differs from selected task')
+        raise ValueError('运行仓库与所选任务不一致')
     dataset_name = run.get('config', {}).get('derived_dataset')
     dataset = _child(ROOT, dataset_name)
     if not dataset.is_relative_to((ROOT / 'data').resolve()):
-        raise ValueError('Run dataset must be inside project data')
+        raise ValueError('运行数据集必须位于项目 data 目录内')
     manifest = _json(dataset / 'manifest.json', sources)
     if manifest != run.get('dataset_manifest') or 'evaluation.jsonl' not in manifest.get('files_sha256', {}):
-        raise ValueError('Run dataset manifest differs from its execution snapshot')
+        raise ValueError('运行数据集清单与执行快照不一致')
     for name, wanted in manifest['files_sha256'].items():
         _bytes(_child(dataset, name), sources, wanted)
     matches = [value for value in _lines(dataset / 'evaluation.jsonl', sources)
                if value.get('instance_id') == row['instance_id']]
     if len(matches) != 1 or agent_input(matches[0]) != agent_input(row):
-        raise ValueError('Run task input differs from immutable selected task')
+        raise ValueError('运行任务输入与不可变的所选任务不一致')
     if any(matches[0].get(key) != value for key, value in row.items() if key != 'evaluation_labels'):
-        raise ValueError('Run evaluation context differs from immutable selected task')
+        raise ValueError('运行评测上下文与不可变的所选任务不一致')
     return run_dir
 
 
@@ -137,11 +137,11 @@ def _future(value):
     try:
         when = datetime.fromisoformat(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError('Annotation time must be an ISO timestamp') from exc
+        raise ValueError('标注时间必须是 ISO 格式时间戳') from exc
     if when.tzinfo is None:
-        raise ValueError('Annotation time requires timezone')
+        raise ValueError('标注时间必须包含时区')
     if when > datetime.now(timezone.utc):
-        raise ValueError('Annotation timestamp is in the future')
+        raise ValueError('标注时间戳位于未来')
     return when
 
 
@@ -160,15 +160,15 @@ def _validate_round(wrappers, selected, sources, scratch, prefix, require_protoc
     for index, wrapper in enumerate(wrappers):
         review = wrapper.get('review')
         if not isinstance(review, dict) or not isinstance(wrapper.get('run_dir'), str):
-            raise ValueError('Annotation rows require run_dir and review')
+            raise ValueError('标注记录必须提供 run_dir 和 review')
         instance_id = review.get('identity', {}).get('instance_id')
         if instance_id not in selected or instance_id in seen:
-            raise ValueError('Review task is unselected or duplicated')
+            raise ValueError('评审任务未被选中或重复')
         seen.add(instance_id)
         if review.get('status') != 'reviewed':
-            raise ValueError('Only completed reviewed annotations can be compared')
+            raise ValueError('只能比较已完成复核的标注')
         if require_protocol and not isinstance(review.get('annotation_protocol'), dict):
-            raise ValueError('Review requires an annotation protocol declaration')
+            raise ValueError('评审必须提供标注协议声明')
         reviewed_when = _future(review.get('reviewed_at'))
         run_dir = _bind_run(wrapper['run_dir'], selected[instance_id], sources)
         run = _json(run_dir / 'run.json', sources)
@@ -178,17 +178,17 @@ def _validate_round(wrappers, selected, sources, scratch, prefix, require_protoc
         if recorded_time is not None:
             run_when = _future(recorded_time)
             if reviewed_when is not None and reviewed_when < run_when:
-                raise ValueError('Review predates the recorded trajectory completion/start')
+                raise ValueError('评审早于记录的轨迹完成或开始时间')
         review_path = scratch / f'{prefix}-{index}-review.json'
         dump_json(review_path, review)
         analysis = scratch / f'{prefix}-{index}-analysis'
         score = score_run(run_dir, analysis, review_path)
         evidence = json.loads((analysis / 'evidence.json').read_text())
         if score['hard']['status'] == 'invalid':
-            raise ValueError('Invalid hard evidence cannot enter annotation comparison')
+            raise ValueError('无效硬证据不能进入标注比较')
         if (not evidence['trace']['integrity']['structurally_valid']
                 or review['trace_assessment']['complete_for_scoring'] is not True):
-            raise ValueError('Source trace completeness is not established for formal annotation')
+            raise ValueError('源轨迹完整性尚未确立，不能用于正式标注')
         _merge_analysis_sources(analysis, sources, excluded=review_path)
         reviews.append(review)
     return reviews
@@ -198,9 +198,7 @@ def _manifest(staging, sources, stage, candidate_manifest, **extra):
     return {'workflow_version': 'coding-gold-workflow-v1', 'stage': stage,
             'created_at': datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(), 'timezone': 'Asia/Shanghai',
             'candidate_version': candidate_manifest['derived_version'],
-            'chronology_note': 'Review times checked against recorded finished_at, otherwise started_at; '
-                               'absent run timestamps cannot establish trajectory chronology. '
-                               'Reviewer timestamps and independence remain declarations, not authenticated submission history.',
+            'chronology_note': '评审时间先与记录的 finished_at 核对，若缺失则使用 started_at；运行时间戳缺失时无法确定轨迹时间顺序。评审者时间戳和独立性仍属于声明，并非经过认证的提交历史。',
             'source_files_sha256': dict(sources), 'gold_exported': stage == 'gold_labels',
             'files_sha256': file_hashes(staging), **extra}
 
@@ -210,7 +208,7 @@ def _publish(staging, output, sources, manifest):
     verify_bundle(staging)
     _check_sources(sources)
     if output.exists():
-        raise FileExistsError('Output appeared during construction')
+        raise FileExistsError('构建期间出现了同名输出')
     staging.rename(output)
 
 
@@ -218,12 +216,12 @@ def prepare(run_map_path, output, candidates=OUTPUT):
     selected, candidate_manifest, sources = _context(candidates)
     mapping = _json(run_map_path, sources)
     if not isinstance(mapping, dict) or set(mapping) != set(selected):
-        raise ValueError('Run map must contain exactly the 30 selected instance IDs')
+        raise ValueError('运行映射必须恰好包含所选的 30 个实例 ID')
     if any(value is not None and (not isinstance(value, str) or not value.strip()) for value in mapping.values()):
-        raise ValueError('Run-map values must be real run directories or null')
+        raise ValueError('运行映射值必须是真实运行目录或 null')
     ready = [key for key in selected if mapping[key] is not None]
     if not ready:
-        raise ValueError('No ready runs; populate the run map with real selected-task trajectories')
+        raise ValueError('没有就绪运行；请用所选任务的真实轨迹填充运行映射')
     output = _output(output, protected=[candidates, *(mapping[key] for key in ready)])
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.gold-rounds-', dir=output.parent))
@@ -235,7 +233,7 @@ def prepare(run_map_path, output, candidates=OUTPUT):
             score = score_run(run_dir, analysis)
             evidence = json.loads((analysis / 'evidence.json').read_text())
             if score['hard']['status'] == 'invalid' or not evidence['trace']['integrity']['structurally_valid']:
-                raise ValueError(f'Run evidence is invalid or structurally incomplete: {key}')
+                raise ValueError(f'运行证据无效或结构不完整：{key}')
             template = json.loads((analysis / 'review-template.json').read_text())
             _merge_analysis_sources(analysis, sources)
             for slot in ('A', 'B'):
@@ -300,13 +298,13 @@ def compare(round_a_path, round_b_path, mode, output, candidates=OUTPUT):
 
 def _gold_version(old, output, candidate_manifest, comparison_hash, created):
     if GOLD_VERSION in old:
-        raise ValueError('Gold labels version already recorded; create a new version')
+        raise ValueError('黄金标签版本已有记录，请创建新版本')
     for heading in ('## 衍生数据集清单', '## 实验记录索引', '## 版本变更日志'):
         if old.count(heading) != 1:
-            raise ValueError(f'Expected one VERSION heading: {heading}')
+            raise ValueError(f'VERSION 中必须恰有一个标题：{heading}')
     before, after = old.split('## 实验记录索引', 1)
     if '## 衍生数据集清单' not in before or '## 版本变更日志' not in after:
-        raise ValueError('Invalid VERSION section order')
+        raise ValueError('VERSION 章节顺序无效')
     source = candidate_manifest['source']
     local = output.relative_to(ROOT).as_posix() if output.is_relative_to(ROOT) else str(output)
     entry = f'''### {GOLD_VERSION}
@@ -327,7 +325,7 @@ def finalize(comparison_dir, decisions_path, output, candidates=OUTPUT, version_
     selected, candidate_manifest, sources = _context(candidates)
     comparison_manifest = verify_bundle(comparison_dir)
     if comparison_manifest.get('stage') != 'comparison':
-        raise ValueError('Expected a frozen pre-adjudication comparison')
+        raise ValueError('必须提供冻结的仲裁前比较结果')
     _check_sources(comparison_manifest['source_files_sha256'])
     for path, wanted in comparison_manifest['source_files_sha256'].items():
         _bytes(path, sources, wanted)
@@ -339,16 +337,16 @@ def finalize(comparison_dir, decisions_path, output, candidates=OUTPUT, version_
     report = _json(comparison_dir / 'comparison.json', sources)
     decisions = _json(decisions_path, sources)
     if not isinstance(decisions, dict):
-        raise ValueError('Adjudication must be a JSON object')
+        raise ValueError('仲裁必须是 JSON 对象')
     _future(decisions.get('reviewed_at'))
     run_dirs = [row['run_dir'] for row in wrappers_a + wrappers_b if isinstance(row.get('run_dir'), str)]
     output = _output(output, protected=[candidates, comparison_dir, *run_dirs], allow_data=True)
     version_path = Path(version_path).resolve()
     if version_path.is_relative_to(ROOT / 'data') or version_path.is_relative_to(output):
-        raise ValueError('VERSION file points into protected output/data')
+        raise ValueError('VERSION 文件指向受保护的输出或数据')
     if (str(version_path) in sources or any(version_path.is_relative_to(Path(path).resolve())
                                            for path in [candidates, comparison_dir, *run_dirs])):
-        raise ValueError('VERSION file points into a protected source directory/file')
+        raise ValueError('VERSION 文件指向受保护的源目录或文件')
     old_version = version_path.read_text()
     with tempfile.TemporaryDirectory(prefix='gold-final-validate-') as td:
         scratch = Path(td)
@@ -356,15 +354,15 @@ def finalize(comparison_dir, decisions_path, output, candidates=OUTPUT, version_
         b = _validate_round(wrappers_b, selected, sources, scratch, 'b')
         fresh = _agreement(a, b, report.get('mode'))
         if fresh != report:
-            raise ValueError('Frozen comparison differs from source-validated original reviews')
+            raise ValueError('冻结的比较结果与已验证来源的原始评审不一致')
         result = adjudicate(a, b, report, decisions, digest(comparison_dir / 'comparison.json'))
         if result['status'] != 'gold_ready':
-            raise ValueError('Gold labels not ready: ' + ', '.join(result['readiness']['reasons']))
+            raise ValueError('黄金标签尚未就绪：' + ', '.join(result['readiness']['reasons']))
         paths = {wrapper['review']['identity']['instance_id']: wrapper['run_dir'] for wrapper in wrappers_a}
         final_wrappers = [{'run_dir': paths[label['identity']['instance_id']], 'review': label}
                           for label in result['labels']]
         if len(final_wrappers) != 30 or set(paths) != set(selected):
-            raise ValueError('Gold export requires exactly the 30 selected tasks')
+            raise ValueError('黄金标签导出必须恰好覆盖所选的 30 个任务')
         _validate_round(final_wrappers, selected, sources, scratch, 'final', require_protocol=False)
     created = datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()
     new_version = _gold_version(old_version, output, candidate_manifest, digest(comparison_dir / 'comparison.json'), created)
@@ -384,18 +382,18 @@ def finalize(comparison_dir, decisions_path, output, candidates=OUTPUT, version_
             parent={'derived_version': candidate_manifest['derived_version'], 'path': str(Path(candidates).resolve()),
                     'manifest_sha256': digest(Path(candidates) / 'manifest.json')},
             comparison_sha256=digest(comparison_dir / 'comparison.json'),
-            selection={'method': 'human independent annotation and explicit adjudication; no further sampling', 'seed': None})
+            selection={'method': '人工独立标注与明确仲裁；不再抽样', 'seed': None})
         dump_json(staging / 'manifest.json', manifest)
         verify_bundle(staging)
         _check_sources(sources)
         if version_path.read_text() != old_version:
-            raise ValueError('VERSION changed during finalization')
+            raise ValueError('最终确认期间 VERSION 发生变化')
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=version_path.parent,
                                          prefix='.gold-labels-version-', delete=False) as handle:
             version_tmp = Path(handle.name)
             handle.write(new_version)
         if output.exists():
-            raise FileExistsError('Output appeared during finalization')
+            raise FileExistsError('最终确认期间出现了同名输出')
         staging.rename(output)
         published = True
         version_tmp.replace(version_path)
